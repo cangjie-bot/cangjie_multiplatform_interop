@@ -49,6 +49,7 @@ const NonTypeSymbol* TopLevel::find_function(std::string_view name) const noexce
         return nullptr;
     }
     const auto* func = *lower_bound;
+    assert(func->is_global_function());
     assert(func->name() == name);
     return func->is_overloadable() ? nullptr : func;
 }
@@ -64,7 +65,6 @@ Universe::Universe()
       uint16_("UInt16", PrimitiveTypeCategory::UnsignedInteger, PrimitiveSize::Two),
       uint32_("UInt32", PrimitiveTypeCategory::UnsignedInteger, PrimitiveSize::Four),
       uint64_("UInt64", PrimitiveTypeCategory::UnsignedInteger, PrimitiveSize::Eight),
-      float16_("Float16", PrimitiveTypeCategory::FloatingPoint, PrimitiveSize::Two),
       float32_("Float32", PrimitiveTypeCategory::FloatingPoint, PrimitiveSize::Four),
       float64_("Float64", PrimitiveTypeCategory::FloatingPoint, PrimitiveSize::Eight),
       class_(NamedTypeSymbol::Kind::Interface, "ObjCClass"),
@@ -93,7 +93,6 @@ Universe::Universe()
     register_type(uint16_);
     register_type(uint32_);
     register_type(uint64_);
-    register_type(float16_);
     register_type(float32_);
     register_type(float64_);
     register_type(class_);

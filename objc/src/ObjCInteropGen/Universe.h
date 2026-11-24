@@ -142,7 +142,6 @@ class Universe final : NonCopyable {
     PrimitiveTypeSymbol uint16_;
     PrimitiveTypeSymbol uint32_;
     PrimitiveTypeSymbol uint64_;
-    PrimitiveTypeSymbol float16_;
     PrimitiveTypeSymbol float32_;
     PrimitiveTypeSymbol float64_;
     TypeDeclarationSymbol class_;
@@ -209,11 +208,6 @@ public:
     [[nodiscard]] PrimitiveTypeSymbol& uint64() noexcept
     {
         return uint64_;
-    }
-
-    [[nodiscard]] PrimitiveTypeSymbol& float16() noexcept
-    {
-        return float16_;
     }
 
     [[nodiscard]] PrimitiveTypeSymbol& float32() noexcept

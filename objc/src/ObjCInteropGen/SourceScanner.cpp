@@ -300,11 +300,6 @@ template <class Decl>
     return *decl;
 }
 
-[[nodiscard]] static clang::QualType type_to_qual_type(const CXType& type)
-{
-    return clang::QualType::getFromOpaquePtr(type.data[0]);
-}
-
 [[nodiscard]] bool is_actually_function_type(const CXType& type) noexcept
 {
     switch (clang_getCanonicalType(type).kind) {
@@ -625,60 +620,73 @@ struct UndecorateResult {
 
 [[nodiscard]] static PrimitiveTypeSymbol* primitive_type(const CXType& type)
 {
-    auto& universe = Universe::get();
     switch (type.kind) {
         case CXType_Void:
-            return &universe.unit();
+            assert(clang_Type_getSizeOf(type) == CXTypeLayoutError_Incomplete);
+            return &Universe::get().unit();
         case CXType_Bool:
-            // For binary compatibility with Cangjie's `Bool`, we do not support platforms
-            // where `sizeof(_Bool) != 1`
             assert(clang_Type_getSizeOf(type) == 1);
-
-            return &universe.boolean();
+            return &Universe::get().boolean();
+        case CXType_Char_U: // 'char' on platforms where 'char' is unsigned
+        case CXType_UChar:  // explicit 'unsigned char'
+            assert(clang_Type_getSizeOf(type) == 1);
+            return &Universe::get().uint8();
+        case CXType_UShort:
+            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Two);
+            return &Universe::get().uint16();
+        case CXType_UInt:
+            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Four);
+            return &Universe::get().uint32();
+        case CXType_ULong: {
+            auto size = static_cast<PrimitiveSize>(clang_Type_getSizeOf(type));
+            if (size == PrimitiveSize::Four) {
+                return &Universe::get().uint32();
+            }
+            assert(size == PrimitiveSize::Eight);
+            return &Universe::get().uint64();
+        }
+        case CXType_ULongLong:
+            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Eight);
+            return &Universe::get().uint64();
+        case CXType_Char_S: // 'char' on platforms where 'char' is signed
+        case CXType_SChar:  // explicit 'signed char'
+            assert(clang_Type_getSizeOf(type) == 1);
+            return &Universe::get().int8();
+        case CXType_Short:
+            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Two);
+            return &Universe::get().int16();
+        case CXType_Int:
+            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Four);
+            return &Universe::get().int32();
+        case CXType_Long: {
+            auto size = static_cast<PrimitiveSize>(clang_Type_getSizeOf(type));
+            if (size == PrimitiveSize::Four) {
+                return &Universe::get().int32();
+            }
+            assert(size == PrimitiveSize::Eight);
+            return &Universe::get().int64();
+        }
+        case CXType_LongLong:
+            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Eight);
+            return &Universe::get().int64();
+        case CXType_Float:
+            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Four);
+            return &Universe::get().float32();
+        case CXType_Double:
+            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Eight);
+            return &Universe::get().float64();
+        case CXType_LongDouble: {
+            auto size = static_cast<PrimitiveSize>(clang_Type_getSizeOf(type));
+            if (size == PrimitiveSize::Eight) {
+                return &Universe::get().float64();
+            }
+            assert(size > PrimitiveSize::Eight);
+            return nullptr;
+        }
         default:
-            break;
+            assert(clang_Type_getSizeOf(type) > 0);
+            return nullptr;
     }
-    auto size = clang_Type_getSizeOf(type);
-    auto cpp = type_to_qual_type(type);
-    if (cpp->isSignedIntegerOrEnumerationType()) {
-        switch (static_cast<PrimitiveSize>(size)) {
-            case PrimitiveSize::One:
-                return &universe.int8();
-            case PrimitiveSize::Two:
-                return &universe.int16();
-            case PrimitiveSize::Four:
-                return &universe.int32();
-            case PrimitiveSize::Eight:
-                return &universe.int64();
-            default:
-                break;
-        }
-    } else if (cpp->isUnsignedIntegerOrEnumerationType()) {
-        switch (static_cast<PrimitiveSize>(size)) {
-            case PrimitiveSize::One:
-                return &universe.uint8();
-            case PrimitiveSize::Two:
-                return &universe.uint16();
-            case PrimitiveSize::Four:
-                return &universe.uint32();
-            case PrimitiveSize::Eight:
-                return &universe.uint64();
-            default:
-                break;
-        }
-    } else if (cpp->isFloatingType()) {
-        switch (static_cast<PrimitiveSize>(size)) {
-            case PrimitiveSize::Two:
-                return &universe.float16();
-            case PrimitiveSize::Four:
-                return &universe.float32();
-            case PrimitiveSize::Eight:
-                return &universe.float64();
-            default:
-                break;
-        }
-    }
-    return size <= 0 ? &universe.unit() : nullptr;
 }
 
 class CategoryDeclarationSymbol final : public TypeDeclarationSymbol {
