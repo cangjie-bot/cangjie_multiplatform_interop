@@ -15,6 +15,15 @@
 
 namespace objcgen {
 
+constexpr size_t bit_width_8 = 8;
+static_assert(bit_width_8 == sizeof(int8_t) * CHAR_BIT);
+constexpr size_t bit_width_16 = 16;
+static_assert(bit_width_16 == sizeof(int16_t) * CHAR_BIT);
+constexpr size_t bit_width_32 = 32;
+static_assert(bit_width_32 == sizeof(int32_t) * CHAR_BIT);
+constexpr size_t bit_width_64 = 64;
+static_assert(bit_width_64 == sizeof(int64_t) * CHAR_BIT);
+
 enum class TypeNamespace : std::uint8_t {
     Primary,
 
@@ -113,9 +122,9 @@ class Universe final : NonCopyable {
 
     template <bool constant> friend class UniverseNamedTypeIterator;
 
-    static constexpr int PREALLOCATED_TYPE_COUNT = 8192;
+    struct Private {};
 
-    Universe();
+    [[nodiscard]] static std::optional<Universe>& get_optional() noexcept;
 
     [[nodiscard]] type_map_t& types_map(const TypeNamespace index) noexcept
     {
@@ -126,6 +135,9 @@ class Universe final : NonCopyable {
     {
         return types_[static_cast<std::uint8_t>(index)];
     }
+
+    // CHAR_BIT for the current target
+    const size_t char_width_;
 
     TopLevel top_level_;
 
@@ -153,6 +165,12 @@ class Universe final : NonCopyable {
     BuiltInTypeSymbol varray_;
 
 public:
+    Universe(size_t char_width, size_t bool_width, Private);
+
+    [[nodiscard]] static bool created() noexcept;
+
+    static void create(size_t char_width, size_t bool_width);
+
     [[nodiscard]] static Universe& get();
 
     [[nodiscard]] NonTypeSymbol& register_top_level_function(
@@ -254,6 +272,12 @@ public:
     {
         return varray_;
     }
+
+    [[nodiscard]] PrimitiveTypeSymbol* get_signed_integer(size_t size) noexcept;
+
+    [[nodiscard]] PrimitiveTypeSymbol* get_unsigned_integer(size_t size) noexcept;
+
+    [[nodiscard]] PrimitiveTypeSymbol* get_float(size_t size) noexcept;
 
     // Find the registered type symbol by its name and kind.  Return nullptr if no
     // such type has been registered.

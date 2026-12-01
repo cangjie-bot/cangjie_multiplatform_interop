@@ -10,10 +10,28 @@
 
 namespace objcgen {
 
+std::optional<Universe>& Universe::get_optional() noexcept
+{
+    static std::optional<Universe> universe;
+    return universe;
+}
+
+bool Universe::created() noexcept
+{
+    return get_optional().has_value();
+}
+
+void Universe::create(size_t char_width, size_t bool_width)
+{
+    assert(!created());
+    assert(char_width >= bit_width_8);
+    assert(bool_width >= 1);
+    get_optional().emplace(char_width, bool_width, Private());
+}
+
 Universe& Universe::get()
 {
-    static Universe universe;
-    return universe;
+    return *get_optional();
 }
 
 NonTypeSymbol& TopLevel::add_function(
@@ -54,19 +72,23 @@ const NonTypeSymbol* TopLevel::find_function(std::string_view name) const noexce
     return func->is_overloadable() ? nullptr : func;
 }
 
-Universe::Universe()
-    : unit_("Unit", PrimitiveTypeCategory::Unit, PrimitiveSize::Zero),
-      bool_("Bool", PrimitiveTypeCategory::Boolean, PrimitiveSize::One),
-      int8_("Int8", PrimitiveTypeCategory::SignedInteger, PrimitiveSize::One),
-      int16_("Int16", PrimitiveTypeCategory::SignedInteger, PrimitiveSize::Two),
-      int32_("Int32", PrimitiveTypeCategory::SignedInteger, PrimitiveSize::Four),
-      int64_("Int64", PrimitiveTypeCategory::SignedInteger, PrimitiveSize::Eight),
-      uint8_("UInt8", PrimitiveTypeCategory::UnsignedInteger, PrimitiveSize::One),
-      uint16_("UInt16", PrimitiveTypeCategory::UnsignedInteger, PrimitiveSize::Two),
-      uint32_("UInt32", PrimitiveTypeCategory::UnsignedInteger, PrimitiveSize::Four),
-      uint64_("UInt64", PrimitiveTypeCategory::UnsignedInteger, PrimitiveSize::Eight),
-      float32_("Float32", PrimitiveTypeCategory::FloatingPoint, PrimitiveSize::Four),
-      float64_("Float64", PrimitiveTypeCategory::FloatingPoint, PrimitiveSize::Eight),
+Universe::Universe(size_t char_width, size_t bool_width, Private)
+    : char_width_(char_width),
+      unit_("Unit", PrimitiveTypeCategory::Unit, 0),
+
+      // 'bool_width' other than 8 is also supported
+      bool_("Bool", PrimitiveTypeCategory::Boolean, bool_width),
+
+      int8_("Int8", PrimitiveTypeCategory::SignedInteger, bit_width_8),
+      int16_("Int16", PrimitiveTypeCategory::SignedInteger, bit_width_16),
+      int32_("Int32", PrimitiveTypeCategory::SignedInteger, bit_width_32),
+      int64_("Int64", PrimitiveTypeCategory::SignedInteger, bit_width_64),
+      uint8_("UInt8", PrimitiveTypeCategory::UnsignedInteger, bit_width_8),
+      uint16_("UInt16", PrimitiveTypeCategory::UnsignedInteger, bit_width_16),
+      uint32_("UInt32", PrimitiveTypeCategory::UnsignedInteger, bit_width_32),
+      uint64_("UInt64", PrimitiveTypeCategory::UnsignedInteger, bit_width_64),
+      float32_("Float32", PrimitiveTypeCategory::FloatingPoint, bit_width_32),
+      float64_("Float64", PrimitiveTypeCategory::FloatingPoint, bit_width_64),
       class_(NamedTypeSymbol::Kind::Interface, "ObjCClass"),
       id_(NamedTypeSymbol::Kind::Protocol, "ObjCId"),
       sel_(NamedTypeSymbol::Kind::Interface, "SEL" /* "ObjCSelector" */),
@@ -79,6 +101,8 @@ Universe::Universe()
       block_("ObjCBlock"),
       varray_("VArray")
 {
+    constexpr size_t PREALLOCATED_TYPE_COUNT = 8192;
+
     for (auto& map : types_) {
         map.reserve(PREALLOCATED_TYPE_COUNT);
     }
@@ -104,6 +128,54 @@ Universe::Universe()
     class_.set_zero_reference_level();
     id_.set_zero_reference_level();
     sel_.set_zero_reference_level();
+}
+
+PrimitiveTypeSymbol* Universe::get_signed_integer(size_t size) noexcept
+{
+    switch (size * char_width_) {
+        case bit_width_8:
+            return &int8_;
+        case bit_width_16:
+            return &int16_;
+        case bit_width_32:
+            return &int32_;
+        case bit_width_64:
+            return &int64_;
+        default:
+            return nullptr;
+    }
+}
+
+PrimitiveTypeSymbol* Universe::get_unsigned_integer(size_t size) noexcept
+{
+    switch (size * char_width_) {
+        case bit_width_8:
+            return &uint8_;
+        case bit_width_16:
+            return &uint16_;
+        case bit_width_32:
+            return &uint32_;
+        case bit_width_64:
+            return &Universe::get().uint64();
+        default:
+            return nullptr;
+    }
+}
+
+PrimitiveTypeSymbol* Universe::get_float(size_t size) noexcept
+{
+    // We assume that the target platform supports IEC 60559 binary
+    // floating-point arithmetic.  For non-conforming targets, the behavior of
+    // mirrors using the float types is undefined.  In later C standards (C99+), the
+    // conformity is guaranteed if the __STDC_IEC_559__ macro is predefined.
+    switch (size * char_width_) {
+        case bit_width_32:
+            return &float32_;
+        case bit_width_64:
+            return &float64_;
+        default:
+            return nullptr;
+    }
 }
 
 NonTypeSymbol& Universe::register_top_level_function(

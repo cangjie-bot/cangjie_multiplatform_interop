@@ -74,38 +74,38 @@ static void print_enum_constant_value(
         // Avoid the "number exceeds the value range of type" Cangjie compiler error by
         // printing the value in a type-specific way.
         auto category = primitive_type.category();
-        auto size = primitive_type.size();
+        auto bit_width = primitive_type.bit_width();
         switch (category) {
             case PrimitiveTypeCategory::SignedInteger:
-                switch (size) {
-                    case PrimitiveSize::One:
+                switch (bit_width) {
+                    case bit_width_8:
                         output << static_cast<int>(constant.value<int8_t>());
                         break;
-                    case PrimitiveSize::Two:
+                    case bit_width_16:
                         output << constant.value<int16_t>();
                         break;
-                    case PrimitiveSize::Four:
+                    case bit_width_32:
                         output << constant.value<int32_t>();
                         break;
                     default:
-                        assert(size == PrimitiveSize::Eight);
+                        assert(bit_width == bit_width_64);
                         output << constant.value<int64_t>();
                         break;
                 }
                 break;
             case PrimitiveTypeCategory::UnsignedInteger:
-                switch (size) {
-                    case PrimitiveSize::One:
+                switch (bit_width) {
+                    case bit_width_8:
                         output << static_cast<uint32_t>(constant.value<uint8_t>());
                         break;
-                    case PrimitiveSize::Two:
+                    case bit_width_16:
                         output << constant.value<uint16_t>();
                         break;
-                    case PrimitiveSize::Four:
+                    case bit_width_32:
                         output << constant.value<uint32_t>();
                         break;
                     default:
-                        assert(size == PrimitiveSize::Eight);
+                        assert(bit_width == bit_width_64);
                         output << constant.value<uint64_t>();
                         break;
                 }

@@ -10,8 +10,10 @@
 #include <stack>
 
 #include <clang-c/Index.h>
+#include <clang/AST/ASTContext.h>
 #include <clang/AST/Attr.h>
 #include <clang/AST/DeclObjC.h>
+#include <clang/Basic/TargetInfo.h>
 #include <clang/Basic/Version.h>
 
 #include "FatalException.h"
@@ -133,13 +135,12 @@ private:
 };
 
 class ClangSessionImpl final : public ClangSession, private NonCopyable {
-    CXIndex index_;
+    const CXIndex index_;
     SourceScanner scanner_;
 
 public:
-    ClangSessionImpl()
+    ClangSessionImpl() noexcept : index_(clang_createIndex(0, 1))
     {
-        index_ = clang_createIndex(0, 1);
     }
 
     ~ClangSessionImpl() override;
@@ -293,11 +294,24 @@ static void set_definition_location(const CXCursor& decl, FileLevelSymbol& symbo
 }
 
 template <class Decl>
-[[nodiscard]] const std::enable_if_t<std::is_base_of_v<clang::Decl, Decl>, Decl>& cursor_to_decl(const CXCursor& cursor)
+[[nodiscard]] static const std::enable_if_t<std::is_base_of_v<clang::Decl, Decl>, Decl>& cursor_to_decl(
+    const CXCursor& cursor)
 {
-    const auto* decl = llvm::dyn_cast_or_null<Decl>(static_cast<const clang::Decl*>(cursor.data[0]));
+    const auto* decl = llvm::dyn_cast_or_null<Decl>(&cursor_to_decl<clang::Decl>(cursor));
     assert(decl);
     return *decl;
+}
+
+template <> [[nodiscard]] const clang::Decl& cursor_to_decl<clang::Decl>(const CXCursor& cursor)
+{
+    const auto* decl = static_cast<const clang::Decl*>(cursor.data[0]);
+    assert(decl);
+    return *decl;
+}
+
+[[nodiscard]] static clang::QualType type_to_qual_type(const CXType& type)
+{
+    return clang::QualType::getFromOpaquePtr(type.data[0]);
 }
 
 [[nodiscard]] bool is_actually_function_type(const CXType& type) noexcept
@@ -368,7 +382,8 @@ std::string SourceScanner::new_anonymous_name(const CXCursor& decl)
 [[nodiscard]] static UnexposedTypeSymbol& create_unexposed_type_symbol(const CXType& type, std::string name)
 {
     auto size = clang_Type_getSizeOf(type);
-    return *new UnexposedTypeSymbol(std::move(name), size < 0 ? 0 : static_cast<size_t>(size));
+    return *new UnexposedTypeSymbol(std::move(name), size < 0 ? 0 : static_cast<size_t>(size),
+        type_to_qual_type(type)->isSignedIntegerOrEnumerationType());
 }
 
 template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType& type, Nullability nullability)
@@ -625,64 +640,25 @@ struct UndecorateResult {
             assert(clang_Type_getSizeOf(type) == CXTypeLayoutError_Incomplete);
             return &Universe::get().unit();
         case CXType_Bool:
-            assert(clang_Type_getSizeOf(type) == 1);
             return &Universe::get().boolean();
         case CXType_Char_U: // 'char' on platforms where 'char' is unsigned
         case CXType_UChar:  // explicit 'unsigned char'
-            assert(clang_Type_getSizeOf(type) == 1);
-            return &Universe::get().uint8();
         case CXType_UShort:
-            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Two);
-            return &Universe::get().uint16();
         case CXType_UInt:
-            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Four);
-            return &Universe::get().uint32();
-        case CXType_ULong: {
-            auto size = static_cast<PrimitiveSize>(clang_Type_getSizeOf(type));
-            if (size == PrimitiveSize::Four) {
-                return &Universe::get().uint32();
-            }
-            assert(size == PrimitiveSize::Eight);
-            return &Universe::get().uint64();
-        }
+        case CXType_ULong:
         case CXType_ULongLong:
-            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Eight);
-            return &Universe::get().uint64();
+            return Universe::get().get_unsigned_integer(static_cast<size_t>(clang_Type_getSizeOf(type)));
         case CXType_Char_S: // 'char' on platforms where 'char' is signed
         case CXType_SChar:  // explicit 'signed char'
-            assert(clang_Type_getSizeOf(type) == 1);
-            return &Universe::get().int8();
         case CXType_Short:
-            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Two);
-            return &Universe::get().int16();
         case CXType_Int:
-            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Four);
-            return &Universe::get().int32();
-        case CXType_Long: {
-            auto size = static_cast<PrimitiveSize>(clang_Type_getSizeOf(type));
-            if (size == PrimitiveSize::Four) {
-                return &Universe::get().int32();
-            }
-            assert(size == PrimitiveSize::Eight);
-            return &Universe::get().int64();
-        }
+        case CXType_Long:
         case CXType_LongLong:
-            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Eight);
-            return &Universe::get().int64();
+            return Universe::get().get_signed_integer(static_cast<size_t>(clang_Type_getSizeOf(type)));
         case CXType_Float:
-            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Four);
-            return &Universe::get().float32();
         case CXType_Double:
-            assert(static_cast<PrimitiveSize>(clang_Type_getSizeOf(type)) == PrimitiveSize::Eight);
-            return &Universe::get().float64();
-        case CXType_LongDouble: {
-            auto size = static_cast<PrimitiveSize>(clang_Type_getSizeOf(type));
-            if (size == PrimitiveSize::Eight) {
-                return &Universe::get().float64();
-            }
-            assert(size > PrimitiveSize::Eight);
-            return nullptr;
-        }
+        case CXType_LongDouble:
+            return Universe::get().get_float(static_cast<size_t>(clang_Type_getSizeOf(type)));
         default:
             assert(clang_Type_getSizeOf(type) > 0);
             return nullptr;
@@ -1435,7 +1411,12 @@ private:
         }
     }
 
-    visitor.visit(clang_getTranslationUnitCursor(tu));
+    auto root = clang_getTranslationUnitCursor(tu);
+    if (!Universe::created()) {
+        const auto& context = cursor_to_decl<clang::Decl>(root).getASTContext();
+        Universe::create(context.getCharWidth(), context.getTypeSize(context.BoolTy));
+    }
+    visitor.visit(root);
     return true;
 }
 
