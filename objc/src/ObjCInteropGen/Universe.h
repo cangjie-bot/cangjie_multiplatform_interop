@@ -16,13 +16,9 @@
 namespace objcgen {
 
 constexpr size_t bit_width_8 = 8;
-static_assert(bit_width_8 == sizeof(int8_t) * CHAR_BIT);
 constexpr size_t bit_width_16 = 16;
-static_assert(bit_width_16 == sizeof(int16_t) * CHAR_BIT);
 constexpr size_t bit_width_32 = 32;
-static_assert(bit_width_32 == sizeof(int32_t) * CHAR_BIT);
 constexpr size_t bit_width_64 = 64;
-static_assert(bit_width_64 == sizeof(int64_t) * CHAR_BIT);
 
 enum class TypeNamespace : std::uint8_t {
     Primary,

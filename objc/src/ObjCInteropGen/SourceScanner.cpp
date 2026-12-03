@@ -6,14 +6,12 @@
 
 #include "ClangSession.h"
 
-#include <optional>
 #include <stack>
 
 #include <clang-c/Index.h>
 #include <clang/AST/ASTContext.h>
 #include <clang/AST/Attr.h>
 #include <clang/AST/DeclObjC.h>
-#include <clang/Basic/TargetInfo.h>
 #include <clang/Basic/Version.h>
 
 #include "FatalException.h"
