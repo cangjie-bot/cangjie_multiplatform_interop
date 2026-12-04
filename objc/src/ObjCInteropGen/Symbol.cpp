@@ -878,6 +878,12 @@ bool EnumDeclarationSymbol::visit_referenced_types(const FileLevelSymbolScanner&
         return Type(universe.unit());
     }
     if (is_signed) {
+        // If the type is actually a signed integer, prefer signed type.  So that
+        //     _BitInt(8) s;
+        //     unsigned _BitInt(8) u;
+        // would be converted to
+        //     var s: Int8 /*_BitInt(8)*/
+        //     var u: UInt8 /*unsigned _BitInt(8)*/
         auto* symbol = universe.get_signed_integer(size);
         if (symbol) {
             return Type(*symbol);
@@ -888,10 +894,20 @@ bool EnumDeclarationSymbol::visit_referenced_types(const FileLevelSymbolScanner&
             return Type(*symbol);
         }
     }
-    return !(size % sizeof(int64_t)) ? Type(Type(universe.uint64()), size / sizeof(int64_t))
-        : !(size % sizeof(int32_t))  ? Type(Type(universe.uint32()), size / sizeof(int32_t))
-        : !(size % sizeof(int16_t))  ? Type(Type(universe.uint16()), size / sizeof(int16_t))
-                                     : Type(Type(universe.uint8()), size / sizeof(int8_t));
+    if ((size % sizeof(int64_t)) == 0) {
+        // The size is a multiple of 64bit words, make it Array<UInt64>
+        return Type(Type(universe.uint64()), size / sizeof(int64_t));
+    }
+    if ((size % sizeof(int32_t)) == 0) {
+        // The size is a multiple of 32bit words, make it Array<UInt32>
+        return Type(Type(universe.uint32()), size / sizeof(int32_t));
+    }
+    if ((size % sizeof(int16_t)) == 0) {
+        // The size is a multiple of 16bit words, make it Array<UInt16>
+        return Type(Type(universe.uint16()), size / sizeof(int16_t));
+    }
+    // Make it Array<UInt8>
+    return Type(Type(universe.uint8()), size / sizeof(int8_t));
 }
 
 UnexposedTypeSymbol::UnexposedTypeSymbol(std::string name, size_t size, bool is_signed)

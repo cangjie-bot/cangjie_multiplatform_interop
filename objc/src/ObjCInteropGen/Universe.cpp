@@ -156,7 +156,7 @@ PrimitiveTypeSymbol* Universe::get_unsigned_integer(size_t size) noexcept
         case bit_width_32:
             return &uint32_;
         case bit_width_64:
-            return &Universe::get().uint64();
+            return &uint64_;
         default:
             return nullptr;
     }
