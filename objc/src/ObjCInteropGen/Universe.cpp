@@ -178,6 +178,67 @@ PrimitiveTypeSymbol* Universe::get_float(size_t size) noexcept
     }
 }
 
+Type Universe::get_unexposed_type(size_t size, bool is_complex, bool is_signed) noexcept
+{
+    if (!size) {
+        assert(!is_complex);
+        assert(!is_signed);
+        return Type(unit_);
+    }
+
+    // _Complex is a special case.  Always convert it to VArray of two elements.
+    // 'is_signed' corresponds to these elements.  So that
+    //     long long _Complex sl;
+    //     unsigned long long _Complex ul;
+    //     signed char _Complex sc;
+    //     unsigned char _Complex uc;
+    //     float _Complex f;
+    // is converted to
+    //     var sl: VArray<Int64, $2> /*_Complex long long*/
+    //     var ul: VArray<UInt64, $2> /*_Complex unsigned long long*/
+    //     var sc: VArray<Int8, $2> /*_Complex signed char*/
+    //     var uc: VArray<UInt8, $2> /*_Complex unsigned char*/
+    //     var f: VArray<UInt32, $2> /*_Complex float*/
+    if (is_complex) {
+        assert(size % 2 == 0);
+        return Type(get_unexposed_type(size / 2, false, is_signed), 2);
+    }
+
+    // If the type is actually a signed integer and can be represented by a single
+    // Cangjie integer, prefer signed type.  So that
+    //     _BitInt(8) s;
+    //     unsigned _BitInt(8) u;
+    // would be converted to
+    //     var s: Int8 /*_BitInt(8)*/
+    //     var u: UInt8 /*unsigned _BitInt(8)*/
+    //
+    // If the type cannot be represented by a single Cangjie integer (that is,
+    // its width is different from 8, 16, 32, or 64) then it is converted to
+    // VArray of Cangjie integers (always unsigned in this case).
+    auto width = size * char_width_;
+    if ((width % bit_width_64) == 0) {
+        // The size is a multiple of 64bit words
+        auto n = width / bit_width_64;
+        return n == 1 ? Type(is_signed ? int64_ : uint64_) : Type(Type(uint64_), n);
+    }
+    if ((width % bit_width_32) == 0) {
+        // The size is a multiple of 32bit words
+        auto n = width / bit_width_32;
+        return n == 1 ? Type(is_signed ? int32_ : uint32_) : Type(Type(uint32_), n);
+    }
+    if ((width % bit_width_16) == 0) {
+        // The size is a multiple of 16bit words
+        auto n = width / bit_width_16;
+        return n == 1 ? Type(is_signed ? int16_ : uint16_) : Type(Type(uint16_), n);
+    }
+    // Give up in case of exotic CHAR_BIT not multiple to 8.  Anyway, Cangjie can
+    // hardly ever support such platforms.
+    assert((width % bit_width_8) == 0);
+
+    auto n = width / bit_width_8;
+    return n == 1 ? Type(is_signed ? int8_ : uint8_) : Type(Type(uint8_), n);
+}
+
 NonTypeSymbol& Universe::register_top_level_function(
     std::string name, Type return_type, std::vector<ParameterSymbol> parameters, Modifiers modifiers)
 {

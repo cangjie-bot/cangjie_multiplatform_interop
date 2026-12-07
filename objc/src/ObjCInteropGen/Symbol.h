@@ -702,7 +702,7 @@ private:
  */
 class UnexposedTypeSymbol final : public NamedTypeSymbol {
 public:
-    [[nodiscard]] UnexposedTypeSymbol(std::string name, size_t size, bool is_signed);
+    [[nodiscard]] UnexposedTypeSymbol(std::string name, size_t size, bool is_complex, bool is_signed);
 
     [[nodiscard]] const Type& underlying_type() const noexcept
     {

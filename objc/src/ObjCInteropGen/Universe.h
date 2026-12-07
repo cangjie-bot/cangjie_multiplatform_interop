@@ -275,6 +275,8 @@ public:
 
     [[nodiscard]] PrimitiveTypeSymbol* get_float(size_t size) noexcept;
 
+    [[nodiscard]] Type get_unexposed_type(size_t size, bool is_complex, bool is_signed) noexcept;
+
     // Find the registered type symbol by its name and kind.  Return nullptr if no
     // such type has been registered.
     [[nodiscard]] NamedTypeSymbol* type(NamedTypeSymbol::Kind where, std::string_view name) const noexcept;

@@ -377,11 +377,26 @@ std::string SourceScanner::new_anonymous_name(const CXCursor& decl)
     }
 }
 
+static void get_unexposed_type_signedness(const CXType& type, bool& is_complex, bool& is_signed)
+{
+    auto qual_cpp_type = type_to_qual_type(type);
+    const auto& cpp_type = *qual_cpp_type;
+    is_complex = cpp_type.isAnyComplexType();
+    if (is_complex) {
+        const auto* complex_integer = cpp_type.getAsComplexIntegerType();
+        is_signed = complex_integer && complex_integer->getElementType()->isSignedIntegerOrEnumerationType();
+    } else {
+        is_signed = cpp_type.isSignedIntegerOrEnumerationType();
+    }
+}
+
 [[nodiscard]] static UnexposedTypeSymbol& create_unexposed_type_symbol(const CXType& type, std::string name)
 {
     auto size = clang_Type_getSizeOf(type);
-    return *new UnexposedTypeSymbol(std::move(name), size < 0 ? 0 : static_cast<size_t>(size),
-        type_to_qual_type(type)->isSignedIntegerOrEnumerationType());
+    bool is_complex;
+    bool is_signed;
+    get_unexposed_type_signedness(type, is_complex, is_signed);
+    return *new UnexposedTypeSymbol(std::move(name), size < 0 ? 0 : static_cast<size_t>(size), is_complex, is_signed);
 }
 
 template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType& type, Nullability nullability)
@@ -633,11 +648,13 @@ struct UndecorateResult {
 
 [[nodiscard]] static PrimitiveTypeSymbol* primitive_type(const CXType& type)
 {
+    auto size = clang_Type_getSizeOf(type);
     switch (type.kind) {
         case CXType_Void:
-            assert(clang_Type_getSizeOf(type) == CXTypeLayoutError_Incomplete);
+            assert(size == CXTypeLayoutError_Incomplete);
             return &Universe::get().unit();
         case CXType_Bool:
+            assert(size > 0);
             return &Universe::get().boolean();
         case CXType_Char_U: // 'char' on platforms where 'char' is unsigned
         case CXType_UChar:  // explicit 'unsigned char'
@@ -645,20 +662,20 @@ struct UndecorateResult {
         case CXType_UInt:
         case CXType_ULong:
         case CXType_ULongLong:
-            return Universe::get().get_unsigned_integer(static_cast<size_t>(clang_Type_getSizeOf(type)));
+            return Universe::get().get_unsigned_integer(static_cast<size_t>(size));
         case CXType_Char_S: // 'char' on platforms where 'char' is signed
         case CXType_SChar:  // explicit 'signed char'
         case CXType_Short:
         case CXType_Int:
         case CXType_Long:
         case CXType_LongLong:
-            return Universe::get().get_signed_integer(static_cast<size_t>(clang_Type_getSizeOf(type)));
+            return Universe::get().get_signed_integer(static_cast<size_t>(size));
         case CXType_Float:
         case CXType_Double:
         case CXType_LongDouble:
-            return Universe::get().get_float(static_cast<size_t>(clang_Type_getSizeOf(type)));
+            return Universe::get().get_float(static_cast<size_t>(size));
         default:
-            assert(clang_Type_getSizeOf(type) > 0);
+            assert(size > 0);
             return nullptr;
     }
 }

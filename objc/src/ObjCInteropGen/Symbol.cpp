@@ -871,47 +871,9 @@ bool EnumDeclarationSymbol::visit_referenced_types(const FileLevelSymbolScanner&
     return underlying_type_ && visitor(*underlying_type_);
 }
 
-[[nodiscard]] static Type underlying_unexposed_type(size_t size, bool is_signed)
-{
-    auto& universe = Universe::get();
-    if (!size) {
-        return Type(universe.unit());
-    }
-    if (is_signed) {
-        // If the type is actually a signed integer, prefer signed type.  So that
-        //     _BitInt(8) s;
-        //     unsigned _BitInt(8) u;
-        // would be converted to
-        //     var s: Int8 /*_BitInt(8)*/
-        //     var u: UInt8 /*unsigned _BitInt(8)*/
-        auto* symbol = universe.get_signed_integer(size);
-        if (symbol) {
-            return Type(*symbol);
-        }
-    } else {
-        auto* symbol = universe.get_unsigned_integer(size);
-        if (symbol) {
-            return Type(*symbol);
-        }
-    }
-    if ((size % sizeof(int64_t)) == 0) {
-        // The size is a multiple of 64bit words, make it Array<UInt64>
-        return Type(Type(universe.uint64()), size / sizeof(int64_t));
-    }
-    if ((size % sizeof(int32_t)) == 0) {
-        // The size is a multiple of 32bit words, make it Array<UInt32>
-        return Type(Type(universe.uint32()), size / sizeof(int32_t));
-    }
-    if ((size % sizeof(int16_t)) == 0) {
-        // The size is a multiple of 16bit words, make it Array<UInt16>
-        return Type(Type(universe.uint16()), size / sizeof(int16_t));
-    }
-    // Make it Array<UInt8>
-    return Type(Type(universe.uint8()), size / sizeof(int8_t));
-}
-
-UnexposedTypeSymbol::UnexposedTypeSymbol(std::string name, size_t size, bool is_signed)
-    : NamedTypeSymbol(Kind::Unexposed, std::move(name)), underlying_type_(underlying_unexposed_type(size, is_signed))
+UnexposedTypeSymbol::UnexposedTypeSymbol(std::string name, size_t size, bool is_complex, bool is_signed)
+    : NamedTypeSymbol(Kind::Unexposed, std::move(name)),
+      underlying_type_(Universe::get().get_unexposed_type(size, is_complex, is_signed))
 {
 }
 
