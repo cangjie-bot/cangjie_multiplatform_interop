@@ -702,7 +702,15 @@ private:
  */
 class UnexposedTypeSymbol final : public NamedTypeSymbol {
 public:
-    [[nodiscard]] UnexposedTypeSymbol(std::string name, size_t size, bool is_complex, bool is_signed);
+    enum class Kind {
+        complex_float,  // _Complex with a float point element type
+        complex_signed, // _Complex with a signed integer element type
+        complex,        // _Complex with an element type other than float point or signed integer
+        int_signed,     // a signed integer
+        undefined       // other than _Complex or signed integer
+    };
+
+    UnexposedTypeSymbol(std::string name, size_t size, Kind kind);
 
     [[nodiscard]] const Type& underlying_type() const noexcept
     {

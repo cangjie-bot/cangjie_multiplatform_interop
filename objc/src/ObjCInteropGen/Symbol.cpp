@@ -871,9 +871,9 @@ bool EnumDeclarationSymbol::visit_referenced_types(const FileLevelSymbolScanner&
     return underlying_type_ && visitor(*underlying_type_);
 }
 
-UnexposedTypeSymbol::UnexposedTypeSymbol(std::string name, size_t size, bool is_complex, bool is_signed)
-    : NamedTypeSymbol(Kind::Unexposed, std::move(name)),
-      underlying_type_(Universe::get().get_unexposed_type(size, is_complex, is_signed))
+UnexposedTypeSymbol::UnexposedTypeSymbol(std::string name, size_t size, Kind kind)
+    : NamedTypeSymbol(NamedTypeSymbol::Kind::Unexposed, std::move(name)),
+      underlying_type_(Universe::get().get_unexposed_type(size, kind))
 {
 }
 

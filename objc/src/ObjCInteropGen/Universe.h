@@ -275,7 +275,7 @@ public:
 
     [[nodiscard]] PrimitiveTypeSymbol* get_float(size_t size) noexcept;
 
-    [[nodiscard]] Type get_unexposed_type(size_t size, bool is_complex, bool is_signed) noexcept;
+    [[nodiscard]] Type get_unexposed_type(size_t size, UnexposedTypeSymbol::Kind kind) noexcept;
 
     // Find the registered type symbol by its name and kind.  Return nullptr if no
     // such type has been registered.

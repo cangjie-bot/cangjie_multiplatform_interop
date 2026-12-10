@@ -377,26 +377,25 @@ std::string SourceScanner::new_anonymous_name(const CXCursor& decl)
     }
 }
 
-static void get_unexposed_type_signedness(const CXType& type, bool& is_complex, bool& is_signed)
+[[nodiscard]] static UnexposedTypeSymbol::Kind get_unexposed_type_kind(const CXType& type)
 {
-    auto qual_cpp_type = type_to_qual_type(type);
-    const auto& cpp_type = *qual_cpp_type;
-    is_complex = cpp_type.isAnyComplexType();
-    if (is_complex) {
-        const auto* complex_integer = cpp_type.getAsComplexIntegerType();
-        is_signed = complex_integer && complex_integer->getElementType()->isSignedIntegerOrEnumerationType();
-    } else {
-        is_signed = cpp_type.isSignedIntegerOrEnumerationType();
+    const auto& cpp_type = *type_to_qual_type(type);
+    const auto* complex_type = cpp_type.getAs<clang::ComplexType>();
+    if (complex_type) {
+        const auto& et = *complex_type->getElementType();
+        return et.isRealFloatingType()              ? UnexposedTypeSymbol::Kind::complex_float
+            : et.isSignedIntegerOrEnumerationType() ? UnexposedTypeSymbol::Kind::complex_signed
+                                                    : UnexposedTypeSymbol::Kind::complex;
     }
+    return cpp_type.isSignedIntegerOrEnumerationType() ? UnexposedTypeSymbol::Kind::int_signed
+                                                       : UnexposedTypeSymbol::Kind::undefined;
 }
 
 [[nodiscard]] static UnexposedTypeSymbol& create_unexposed_type_symbol(const CXType& type, std::string name)
 {
     auto size = clang_Type_getSizeOf(type);
-    bool is_complex;
-    bool is_signed;
-    get_unexposed_type_signedness(type, is_complex, is_signed);
-    return *new UnexposedTypeSymbol(std::move(name), size < 0 ? 0 : static_cast<size_t>(size), is_complex, is_signed);
+    return *new UnexposedTypeSymbol(
+        std::move(name), size < 0 ? 0 : static_cast<size_t>(size), get_unexposed_type_kind(type));
 }
 
 template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType& type, Nullability nullability)
