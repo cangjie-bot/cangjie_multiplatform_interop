@@ -106,6 +106,8 @@ private:
 
     template <CXTypeKind kind> [[nodiscard]] Type get_named_type(const CXType& type, Nullability nullability);
 
+    [[nodiscard]] Type get_alias_type(const CXType& type, Nullability nullability);
+
     [[nodiscard]] NamedTypeSymbol& get_class_symbol(const CXType& type);
 
     [[nodiscard]] Type create_func_like_type(BuiltInTypeSymbol& func_like_symbol, const CXType& type);
@@ -430,48 +432,40 @@ NamedTypeSymbol& SourceScanner::get_unexposed_type_symbol(const CXType& type)
 
 template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType& type, Nullability nullability)
 {
-    static_assert(type_kind == CXType_Record || type_kind == CXType_Enum || type_kind == CXType_Typedef);
+    static_assert(type_kind == CXType_Record || type_kind == CXType_Enum);
     auto decl = clang_getTypeDeclaration(type);
     assert(type.kind == type_kind);
     assert(is_valid(decl));
 
     std::string decl_usr;
-    bool unnamed;
-    if constexpr (type_kind == CXType_Record || type_kind == CXType_Enum) {
-        if constexpr (type_kind == CXType_Record) {
-            if (clang_Cursor_isAnonymousRecordDecl(decl)) {
-                // This is an anonymous struct or union, like this:
-                //
-                // struct T {
-                //     struct {
-                //         int x;
-                //     };
-                // };
-                //
-                // Its members are considered to be members of the enclosing struct or union.  The structure itself is
-                // ignored and does not go to Cangjie.
-                return {};
-            }
+    if constexpr (type_kind == CXType_Record) {
+        if (clang_Cursor_isAnonymousRecordDecl(decl)) {
+            // This is an anonymous struct or union, like this:
+            //
+            // struct T {
+            //     struct {
+            //         int x;
+            //     };
+            // };
+            //
+            // Its members are considered to be members of the enclosing struct or union.  The structure itself is
+            // ignored and does not go to Cangjie.
+            return {};
         }
+    }
 
-        unnamed = clang_Cursor_isAnonymous(decl);
-        if (unnamed) {
-            // This is a struct/union/enum without a tag (but not an anonymous struct/union).
-            decl_usr = as_string(clang_getCursorUSR(decl));
-            auto it = unnamed_decls_.find(decl_usr);
-            if (it != unnamed_decls_.end()) {
-                return Type(*it->second, nullability);
-            }
+    bool unnamed = clang_Cursor_isAnonymous(decl);
+    if (unnamed) {
+        // This is a struct/union/enum without a tag (but not an anonymous struct/union).
+        decl_usr = as_string(clang_getCursorUSR(decl));
+        auto it = unnamed_decls_.find(decl_usr);
+        if (it != unnamed_decls_.end()) {
+            return Type(*it->second, nullability);
         }
-    } else {
-        static_assert(type_kind == CXType_Typedef);
-        unnamed = false;
     }
 
     NamedTypeSymbol::Kind symbol_kind;
-    if constexpr (type_kind == CXType_Typedef) {
-        symbol_kind = NamedTypeSymbol::Kind::TypeDef;
-    } else if constexpr (type_kind == CXType_Enum) {
+    if constexpr (type_kind == CXType_Enum) {
         symbol_kind = NamedTypeSymbol::Kind::Enum;
     } else {
         static_assert(type_kind == CXType_Record);
@@ -479,83 +473,89 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
     }
 
     std::string name;
-    if constexpr (type_kind == CXType_Record || type_kind == CXType_Enum) {
-        if (unnamed) {
-            name = new_anonymous_name(decl);
-        } else {
-            name = as_string(clang_getCursorSpelling(decl));
-            if (name.empty()) {
-                // This must be an unnamed (but not anonymous) struct/union/enum declared inside
-                // a typedef declaration, like this:
-                //     typedef struct {} A;
-                // In such a case clang_getTypeSpelling applied to the type of this unnamed
-                // cursor returns the name of the typedef (sic!).  Do not ask why but that is
-                // very convenient for us.
-                String type_name(clang_getTypeSpelling(type));
-                name = std::string(get_unqualified_type_name(type_name));
-            }
-        }
+    if (unnamed) {
+        name = new_anonymous_name(decl);
     } else {
-        static_assert(type_kind == CXType_Typedef);
         name = as_string(clang_getCursorSpelling(decl));
+        if (name.empty()) {
+            // This must be an unnamed (but not anonymous) struct/union/enum declared inside
+            // a typedef declaration, like this:
+            //     typedef struct {} A;
+            // In such a case clang_getTypeSpelling applied to the type of this unnamed
+            // cursor returns the name of the typedef (sic!).  Do not ask why but that is
+            // very convenient for us.
+            String type_name(clang_getTypeSpelling(type));
+            name = std::string(get_unqualified_type_name(type_name));
+        }
     }
     assert(!name.empty());
 
     auto& universe = Universe::get();
     auto* symbol = universe.type(symbol_kind, name);
     if (!symbol) {
-        if constexpr (type_kind == CXType_Typedef) {
-            auto cx_target = clang_getTypedefDeclUnderlyingType(decl);
-            assert(is_valid(cx_target));
-            auto target = type_like_symbol(cx_target);
-            const auto& target_symbol = target.symbol();
-            if (target.is_optionable_reference()) {
-                if (target.nullability() == Nullability::Unspecified) {
-                    target.set_nullability(Nullability::Nonnull);
-                }
-            } else if (const auto* target_as_alias = dynamic_cast<const TypeAliasSymbol*>(&target_symbol);
-                target_as_alias && target.nullability() == Nullability::Nullable &&
-                target_as_alias->target().nullability() == Nullability::Nullable) {
-                target.set_nullability(Nullability::Nonnull);
-            }
-            const auto* target_as_named = dynamic_cast<const NamedTypeSymbol*>(&target_symbol);
-            if (target_as_named && target_as_named->name() == name) {
-                // This can be one of the following:
-                //
-                // typedef id<MyProtocol> MyProtocol;
-                // typedef struct MyStruct { ... } MyStruct;
-                // typedef int Int32;
-                //
-                // Do not create such typedef at all.  Use directly its target everywhere.  But
-                // set nullability if it is explicitly specified.
-                if (nullability != Nullability::Unspecified) {
-                    target.set_nullability(nullability);
-                }
-                return target;
-            }
-            symbol = &universe.register_type<TypeAliasSymbol>(std::move(name), get_location(decl), std::move(target));
+        auto loc = get_location(decl);
+        if (loc.is_null()) {
+            // A built-in declaration that has no file location.  Represent it as unexposed.
+            symbol = &create_unexposed_type_symbol(type, std::move(name));
         } else {
-            static_assert(type_kind == CXType_Record || type_kind == CXType_Enum);
-            auto loc = get_location(decl);
-            if (loc.is_null()) {
-                // A built-in declaration that has no file location.  Represent it as unexposed.
-                symbol = &create_unexposed_type_symbol(type, std::move(name));
+            if constexpr (type_kind == CXType_Enum) {
+                auto underlying_type = clang_getEnumDeclIntegerType(decl);
+                assert(is_valid(underlying_type));
+                symbol = &universe.register_type<EnumDeclarationSymbol>(
+                    std::move(name), loc, type_like_symbol(underlying_type).symbol().as<NamedTypeSymbol>());
             } else {
-                if constexpr (type_kind == CXType_Enum) {
-                    auto underlying_type = clang_getEnumDeclIntegerType(decl);
-                    assert(is_valid(underlying_type));
-                    symbol = &universe.register_type<EnumDeclarationSymbol>(
-                        std::move(name), loc, type_like_symbol(underlying_type).symbol().as<NamedTypeSymbol>());
-                } else {
-                    static_assert(type_kind == CXType_Record);
-                    symbol = &universe.register_type<TypeDeclarationSymbol>(symbol_kind, std::move(name), loc);
-                }
-                if (unnamed) {
-                    assert(unnamed_decls_.find(decl_usr) == unnamed_decls_.end());
-                    unnamed_decls_.try_emplace(std::move(decl_usr), symbol);
-                }
+                static_assert(type_kind == CXType_Record);
+                symbol = &universe.register_type<TypeDeclarationSymbol>(symbol_kind, std::move(name), loc);
+            }
+            if (unnamed) {
+                assert(unnamed_decls_.find(decl_usr) == unnamed_decls_.end());
+                unnamed_decls_.try_emplace(std::move(decl_usr), symbol);
             }
         }
+    }
+    return Type(*symbol, nullability);
+}
+
+Type SourceScanner::get_alias_type(const CXType& type, Nullability nullability)
+{
+    assert(type.kind == CXType_Typedef);
+    auto decl = clang_getTypeDeclaration(type);
+    assert(is_valid(decl));
+    String cx_name(clang_getCursorSpelling(decl));
+    auto sv_name = cx_name.string_view();
+    assert(!sv_name.empty());
+    auto& universe = Universe::get();
+    auto* symbol = universe.type(NamedTypeSymbol::Kind::TypeDef, sv_name);
+    if (!symbol) {
+        auto cx_target = clang_getTypedefDeclUnderlyingType(decl);
+        assert(is_valid(cx_target));
+        auto target = type_like_symbol(cx_target);
+        const auto& target_symbol = target.symbol();
+        if (target.is_optionable_reference()) {
+            if (target.nullability() == Nullability::Unspecified) {
+                target.set_nullability(Nullability::Nonnull);
+            }
+        } else if (const auto* target_as_alias = dynamic_cast<const TypeAliasSymbol*>(&target_symbol);
+            target_as_alias && target.nullability() == Nullability::Nullable &&
+            target_as_alias->target().nullability() == Nullability::Nullable) {
+            target.set_nullability(Nullability::Nonnull);
+        }
+        const auto* target_as_named = dynamic_cast<const NamedTypeSymbol*>(&target_symbol);
+        if (target_as_named && target_as_named->name() == sv_name) {
+            // This can be one of the following:
+            //
+            // typedef id<MyProtocol> MyProtocol;
+            // typedef struct MyStruct { ... } MyStruct;
+            // typedef int Int32;
+            //
+            // Do not create such typedef at all.  Use directly its target everywhere.  But
+            // set nullability if it is explicitly specified.
+            if (nullability != Nullability::Unspecified) {
+                target.set_nullability(nullability);
+            }
+            return target;
+        }
+        symbol = &universe.register_type<TypeAliasSymbol>(cx_name.string(), get_location(decl), std::move(target));
     }
     return Type(*symbol, nullability);
 }
@@ -933,7 +933,7 @@ Type SourceScanner::type_like_symbol(const CXType& type, Nullability nullability
 
         case CXType_Typedef:
             // It makes sense to call clang_getCanonicalType(type) if needed
-            return get_named_type<CXType_Typedef>(type, nullability);
+            return get_alias_type(type, nullability);
 
         case CXType_Record:
             return get_named_type<CXType_Record>(type, nullability);
@@ -1173,7 +1173,7 @@ void SourceScanner::visit_impl(const CXCursor& cursor, const CXCursor& parent)
                     break;
                 default: {
                     assert(type.kind == CXType_Typedef);
-                    [[maybe_unused]] auto type_symbol = get_named_type<CXType_Typedef>(type, Nullability::Unspecified);
+                    [[maybe_unused]] auto type_symbol = get_alias_type(type, Nullability::Unspecified);
                     break;
                 }
             }
