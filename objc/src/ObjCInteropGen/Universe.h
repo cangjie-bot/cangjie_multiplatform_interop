@@ -15,6 +15,11 @@
 
 namespace objcgen {
 
+constexpr size_t bit_width_8 = 8;
+constexpr size_t bit_width_16 = 16;
+constexpr size_t bit_width_32 = 32;
+constexpr size_t bit_width_64 = 64;
+
 enum class TypeNamespace : std::uint8_t {
     Primary,
 
@@ -113,9 +118,9 @@ class Universe final : NonCopyable {
 
     template <bool constant> friend class UniverseNamedTypeIterator;
 
-    static constexpr int PREALLOCATED_TYPE_COUNT = 8192;
+    struct Private {};
 
-    Universe();
+    [[nodiscard]] static std::optional<Universe>& get_optional() noexcept;
 
     [[nodiscard]] type_map_t& types_map(const TypeNamespace index) noexcept
     {
@@ -126,6 +131,9 @@ class Universe final : NonCopyable {
     {
         return types_[static_cast<std::uint8_t>(index)];
     }
+
+    // CHAR_BIT for the current target
+    const size_t char_width_;
 
     TopLevel top_level_;
 
@@ -142,7 +150,6 @@ class Universe final : NonCopyable {
     PrimitiveTypeSymbol uint16_;
     PrimitiveTypeSymbol uint32_;
     PrimitiveTypeSymbol uint64_;
-    PrimitiveTypeSymbol float16_;
     PrimitiveTypeSymbol float32_;
     PrimitiveTypeSymbol float64_;
     TypeDeclarationSymbol class_;
@@ -154,6 +161,12 @@ class Universe final : NonCopyable {
     BuiltInTypeSymbol varray_;
 
 public:
+    Universe(size_t char_width, size_t bool_width, Private);
+
+    [[nodiscard]] static bool created() noexcept;
+
+    static void create(size_t char_width, size_t bool_width);
+
     [[nodiscard]] static Universe& get();
 
     [[nodiscard]] NonTypeSymbol& register_top_level_function(
@@ -211,11 +224,6 @@ public:
         return uint64_;
     }
 
-    [[nodiscard]] PrimitiveTypeSymbol& float16() noexcept
-    {
-        return float16_;
-    }
-
     [[nodiscard]] PrimitiveTypeSymbol& float32() noexcept
     {
         return float32_;
@@ -260,6 +268,14 @@ public:
     {
         return varray_;
     }
+
+    [[nodiscard]] PrimitiveTypeSymbol* get_signed_integer(size_t size) noexcept;
+
+    [[nodiscard]] PrimitiveTypeSymbol* get_unsigned_integer(size_t size) noexcept;
+
+    [[nodiscard]] PrimitiveTypeSymbol* get_float(size_t size) noexcept;
+
+    [[nodiscard]] Type get_unexposed_type(size_t size, UnexposedTypeSymbol::Kind kind) noexcept;
 
     // Find the registered type symbol by its name and kind.  Return nullptr if no
     // such type has been registered.

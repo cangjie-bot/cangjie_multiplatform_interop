@@ -551,7 +551,7 @@ private:
  */
 class BuiltInTypeSymbol final : public NamedTypeSymbol {
 public:
-    explicit BuiltInTypeSymbol(std::string name) : NamedTypeSymbol(Kind::BuiltIn, std::move(name))
+    explicit BuiltInTypeSymbol(std::string name) noexcept : NamedTypeSymbol(Kind::BuiltIn, std::move(name))
     {
     }
 
@@ -648,12 +648,10 @@ enum class PrimitiveTypeCategory : std::uint8_t {
     Boolean,
 };
 
-enum class PrimitiveSize : uint8_t { Zero = 0, One = 1, Two = 2, Four = 4, Eight = 8 };
-
 class PrimitiveTypeSymbol final : public NamedTypeSymbol {
 public:
-    [[nodiscard]] PrimitiveTypeSymbol(std::string name, PrimitiveTypeCategory category, PrimitiveSize size) noexcept
-        : NamedTypeSymbol(NamedTypeSymbol::Kind::Primitive, std::move(name)), category_(category), size_(size)
+    [[nodiscard]] PrimitiveTypeSymbol(std::string name, PrimitiveTypeCategory category, size_t bit_width) noexcept
+        : NamedTypeSymbol(NamedTypeSymbol::Kind::Primitive, std::move(name)), category_(category), bit_width_(bit_width)
     {
         reference_level_ = 0;
     }
@@ -663,9 +661,9 @@ public:
         return category_;
     }
 
-    [[nodiscard]] PrimitiveSize size() const noexcept
+    [[nodiscard]] size_t bit_width() const noexcept
     {
-        return size_;
+        return bit_width_;
     }
 
 private:
@@ -685,7 +683,7 @@ private:
     }
 
     const PrimitiveTypeCategory category_;
-    const PrimitiveSize size_;
+    const size_t bit_width_;
 };
 
 /**
@@ -704,7 +702,15 @@ private:
  */
 class UnexposedTypeSymbol final : public NamedTypeSymbol {
 public:
-    [[nodiscard]] UnexposedTypeSymbol(std::string name, size_t size);
+    enum class Kind {
+        complex_float,  // _Complex with a float point element type
+        complex_signed, // _Complex with a signed integer element type
+        complex,        // _Complex with an element type other than float point or signed integer
+        int_signed,     // a signed integer
+        undefined       // other than _Complex or signed integer
+    };
+
+    UnexposedTypeSymbol(std::string name, size_t size, Kind kind);
 
     [[nodiscard]] const Type& underlying_type() const noexcept
     {

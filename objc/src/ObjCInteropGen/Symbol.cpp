@@ -871,30 +871,9 @@ bool EnumDeclarationSymbol::visit_referenced_types(const FileLevelSymbolScanner&
     return underlying_type_ && visitor(*underlying_type_);
 }
 
-[[nodiscard]] static Type underlying_unexposed_type(size_t size)
-{
-    auto& universe = Universe::get();
-    switch (size) {
-        case 0:
-            return Type(universe.unit());
-        case sizeof(uint8_t):
-            return Type(universe.uint8());
-        case sizeof(uint16_t):
-            return Type(universe.uint16());
-        case sizeof(uint32_t):
-            return Type(universe.uint32());
-        case sizeof(uint64_t):
-            return Type(universe.uint64());
-        default:
-            return !(size % sizeof(uint64_t)) ? Type(Type(universe.uint64()), size / sizeof(uint64_t))
-                : !(size % sizeof(uint32_t))  ? Type(Type(universe.uint32()), size / sizeof(uint32_t))
-                : !(size % sizeof(uint16_t))  ? Type(Type(universe.uint16()), size / sizeof(uint16_t))
-                                              : Type(Type(universe.uint8()), size / sizeof(uint8_t));
-    }
-}
-
-UnexposedTypeSymbol::UnexposedTypeSymbol(std::string name, size_t size)
-    : NamedTypeSymbol(Kind::Unexposed, std::move(name)), underlying_type_(underlying_unexposed_type(size))
+UnexposedTypeSymbol::UnexposedTypeSymbol(std::string name, size_t size, Kind kind)
+    : NamedTypeSymbol(NamedTypeSymbol::Kind::Unexposed, std::move(name)),
+      underlying_type_(Universe::get().get_unexposed_type(size, kind))
 {
 }
 
