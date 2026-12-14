@@ -543,13 +543,16 @@ private:
  */
 class BuiltInTypeSymbol final : public NamedTypeSymbol {
 public:
-    explicit BuiltInTypeSymbol(std::string name) noexcept : NamedTypeSymbol(Kind::BuiltIn, std::move(name), {})
-    {
-    }
-
     [[nodiscard]] std::optional<Type> map() override
     {
         return std::nullopt;
+    }
+
+private:
+    friend class Universe;
+
+    explicit BuiltInTypeSymbol(std::string name) noexcept : NamedTypeSymbol(Kind::BuiltIn, std::move(name), {})
+    {
     }
 };
 
@@ -593,12 +596,6 @@ private:
 
 class EnumDeclarationSymbol final : public NamedTypeSymbol {
 public:
-    explicit EnumDeclarationSymbol(
-        std::string name, const Location& location, NamedTypeSymbol& underlying_type) noexcept
-        : NamedTypeSymbol(Kind::Enum, std::move(name), location), underlying_type_(&underlying_type)
-    {
-    }
-
     [[nodiscard]] NamedTypeSymbol& underlying_type() const noexcept;
 
     void set_underlying_type(NamedTypeSymbol& underlying_type) noexcept;
@@ -614,6 +611,13 @@ public:
     }
 
 private:
+    friend class Universe;
+
+    explicit EnumDeclarationSymbol(std::string name, const Location& location, NamedTypeSymbol& underlying_type)
+        : NamedTypeSymbol(Kind::Enum, std::move(name), location), underlying_type_(&underlying_type)
+    {
+    }
+
     [[nodiscard]] bool is_ctype() const noexcept override
     {
         return true;
@@ -643,11 +647,6 @@ enum class PrimitiveTypeCategory : std::uint8_t {
 
 class PrimitiveTypeSymbol final : public NamedTypeSymbol {
 public:
-    [[nodiscard]] PrimitiveTypeSymbol(std::string name, PrimitiveTypeCategory category, size_t bit_width) noexcept
-        : NamedTypeSymbol(Kind::Primitive, std::move(name), {}), category_(category), bit_width_(bit_width)
-    {
-    }
-
     [[nodiscard]] PrimitiveTypeCategory category() const noexcept
     {
         return category_;
@@ -659,6 +658,13 @@ public:
     }
 
 private:
+    friend class Universe;
+
+    [[nodiscard]] PrimitiveTypeSymbol(std::string name, PrimitiveTypeCategory category, size_t bit_width)
+        : NamedTypeSymbol(Kind::Primitive, std::move(name), {}), category_(category), bit_width_(bit_width)
+    {
+    }
+
     void print(StructuredString& stream, PrintFormat) const override
     {
         stream << name();
@@ -702,14 +708,16 @@ public:
         undefined       // other than _Complex or signed integer
     };
 
-    UnexposedTypeSymbol(std::string name, size_t size, Kind kind);
-
     [[nodiscard]] const Type& underlying_type() const noexcept
     {
         return underlying_type_;
     }
 
 private:
+    friend class Universe;
+
+    UnexposedTypeSymbol(std::string name, size_t size, Kind kind);
+
     void print(StructuredString& stream, PrintFormat format) const override;
 
     [[nodiscard]] bool is_ctype() const noexcept override
@@ -805,8 +813,6 @@ private:
 
 class TypeDeclarationSymbol : public NamedTypeSymbol {
 public:
-    [[nodiscard]] TypeDeclarationSymbol(Kind kind, std::string name, const Location& location);
-
     [[nodiscard]] bool is_ctype() const noexcept override
     {
         return is_ctype_;
@@ -906,7 +912,12 @@ public:
 
     void mark_transformed() noexcept;
 
+protected:
+    [[nodiscard]] TypeDeclarationSymbol(Kind kind, std::string name, const Location& location);
+
 private:
+    friend class Universe;
+
     class BaseProtocolRef final : public std::reference_wrapper<TypeDeclarationSymbol> {
     public:
         explicit BaseProtocolRef(TypeDeclarationSymbol& protocol)
@@ -946,8 +957,6 @@ private:
 
 class TypeAliasSymbol final : public NamedTypeSymbol {
 public:
-    TypeAliasSymbol(std::string name, const Location& location, Type target);
-
     void print(StructuredString& stream, PrintFormat format) const override;
 
     /**
@@ -1000,6 +1009,10 @@ public:
     [[nodiscard]] bool is_supported() const noexcept;
 
 private:
+    friend class Universe;
+
+    TypeAliasSymbol(std::string name, const Location& location, Type target);
+
     [[nodiscard]] bool is_ctype() const noexcept override
     {
         return target_.has_symbol_assigned() && target_.is_ctype();

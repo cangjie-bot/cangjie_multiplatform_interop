@@ -385,7 +385,7 @@ std::string SourceScanner::new_anonymous_name(const CXCursor& decl)
 [[nodiscard]] static UnexposedTypeSymbol& create_unexposed_type_symbol(const CXType& type, std::string name)
 {
     auto size = clang_Type_getSizeOf(type);
-    return *new UnexposedTypeSymbol(
+    return Universe::get().register_type<UnexposedTypeSymbol>(
         std::move(name), size < 0 ? 0 : static_cast<size_t>(size), get_unexposed_type_kind(type));
 }
 
@@ -501,7 +501,7 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
                 }
                 return target;
             }
-            symbol = new TypeAliasSymbol(std::move(name), get_location(decl), std::move(target));
+            symbol = &universe.register_type<TypeAliasSymbol>(std::move(name), get_location(decl), std::move(target));
         } else if constexpr (type_kind == CXType_Unexposed) {
             symbol = &create_unexposed_type_symbol(type, std::move(name));
         } else {
@@ -515,7 +515,7 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
                     // the normal mode (but not in experimental).  Also, it is not a subject for
                     // closure-depth filtering, so its reference level is initially zero.
                     if (name == "Protocol") {
-                        symbol = new TypeDeclarationSymbol(symbol_kind, std::move(name), loc);
+                        symbol = &universe.register_type<TypeDeclarationSymbol>(symbol_kind, std::move(name), loc);
                     } else {
                         // A built-in declaration that has no file location.  Represent it as unexposed.
                         symbol = &create_unexposed_type_symbol(type, std::move(name));
@@ -528,10 +528,10 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
                 if constexpr (type_kind == CXType_Enum) {
                     auto underlying_type = clang_getEnumDeclIntegerType(decl);
                     assert(is_valid(underlying_type));
-                    symbol = new EnumDeclarationSymbol(
+                    symbol = &universe.register_type<EnumDeclarationSymbol>(
                         std::move(name), loc, type_like_symbol(underlying_type).symbol().as<NamedTypeSymbol>());
                 } else {
-                    symbol = new TypeDeclarationSymbol(symbol_kind, std::move(name), loc);
+                    symbol = &universe.register_type<TypeDeclarationSymbol>(symbol_kind, std::move(name), loc);
                 }
                 if constexpr (type_kind == CXType_Record || type_kind == CXType_Enum) {
                     if (unnamed) {
@@ -541,10 +541,7 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
                 }
             }
         }
-
-        universe.register_type(*symbol);
     }
-
     return Type(*symbol, nullability);
 }
 
@@ -553,12 +550,8 @@ static TypeDeclarationSymbol& get_type_declaration(const CXCursor& cursor, Named
     auto& universe = Universe::get();
     String name(clang_getCursorSpelling(cursor));
     auto* result = universe.type(kind, name.string_view());
-    if (result) {
-        return result->as<TypeDeclarationSymbol>();
-    }
-    auto& new_result = *new TypeDeclarationSymbol(kind, name.string(), get_location(cursor));
-    universe.register_type(new_result);
-    return new_result;
+    return result ? result->as<TypeDeclarationSymbol>()
+                  : universe.register_type<TypeDeclarationSymbol>(kind, name.string(), get_location(cursor));
 }
 
 [[nodiscard]] static TypeDeclarationSymbol& protocol_symbol(const CXType& objc_object_type, unsigned i)
