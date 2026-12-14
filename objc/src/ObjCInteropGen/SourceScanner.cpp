@@ -102,6 +102,8 @@ private:
 
     [[nodiscard]] std::string new_anonymous_name(const CXCursor& decl);
 
+    [[nodiscard]] NamedTypeSymbol& get_unexposed_type_symbol(const CXType& type);
+
     template <CXTypeKind kind> [[nodiscard]] Type get_named_type(const CXType& type, Nullability nullability);
 
     [[nodiscard]] Type create_func_like_type(BuiltInTypeSymbol& func_like_symbol, const CXType& type);
@@ -167,7 +169,7 @@ ClangSessionImpl::~ClangSessionImpl()
     clang_disposeIndex(index());
 }
 
-class String {
+class String : NonCopyable {
 public:
     explicit String(CXString string) noexcept : string_(string)
     {
@@ -213,17 +215,17 @@ static std::ostream& operator<<(std::ostream& stream, const String& string)
     return String(string).string();
 }
 
-[[nodiscard]] static bool is_valid(const CXCursor& cursor)
+[[nodiscard]] static bool is_valid(const CXCursor& cursor) noexcept
 {
     return !clang_isInvalid(cursor.kind);
 }
 
-[[nodiscard]] static bool is_valid(const CXType& type)
+[[nodiscard]] static bool is_valid(const CXType& type) noexcept
 {
     return type.kind != CXType_Invalid;
 }
 
-[[nodiscard]] static bool is_canonical(const CXCursor& cursor)
+[[nodiscard]] static bool is_canonical(const CXCursor& cursor) noexcept
 {
     assert(is_valid(cursor));
     const auto canonical = clang_getCanonicalCursor(cursor);
@@ -231,7 +233,7 @@ static std::ostream& operator<<(std::ostream& stream, const String& string)
     return cursor == canonical;
 }
 
-[[nodiscard]] static bool is_defining(const CXCursor& cursor)
+[[nodiscard]] static bool is_defining(const CXCursor& cursor) noexcept
 {
     assert(is_valid(cursor));
     const auto definition = clang_getCursorDefinition(cursor);
@@ -240,7 +242,7 @@ static std::ostream& operator<<(std::ostream& stream, const String& string)
     return cursor == definition;
 }
 
-[[nodiscard]] static bool is_defining(const CXType& type, const CXCursor& cursor)
+[[nodiscard]] static bool is_defining(const CXType& type, const CXCursor& cursor) noexcept
 {
     assert(is_valid(type));
     assert(is_valid(cursor));
@@ -249,7 +251,7 @@ static std::ostream& operator<<(std::ostream& stream, const String& string)
     return cursor == declaration;
 }
 
-[[nodiscard]] static bool is_null_location(const CXSourceLocation& loc)
+[[nodiscard]] static bool is_null_location(const CXSourceLocation& loc) noexcept
 {
     return clang_equalLocations(loc, clang_getNullLocation());
 }
@@ -415,15 +417,22 @@ std::string SourceScanner::new_anonymous_name(const CXCursor& decl)
         std::move(name), size < 0 ? 0 : static_cast<size_t>(size), get_unexposed_type_kind(type));
 }
 
+NamedTypeSymbol& SourceScanner::get_unexposed_type_symbol(const CXType& type)
+{
+    assert(!is_valid(clang_getTypeDeclaration(type)));
+    String name(clang_getTypeSpelling(type));
+    auto unqualified_name = get_unqualified_type_name(name);
+    auto* symbol = Universe::get().type(NamedTypeSymbol::Kind::Unexposed, unqualified_name);
+    return symbol ? *symbol : create_unexposed_type_symbol(type, std::string(unqualified_name));
+}
+
 template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType& type, Nullability nullability)
 {
-    static_assert(type_kind == CXType_Unexposed || type_kind == CXType_Record || type_kind == CXType_Enum ||
-        type_kind == CXType_Typedef || type_kind == CXType_ObjCInterface);
+    static_assert(type_kind == CXType_Record || type_kind == CXType_Enum || type_kind == CXType_Typedef ||
+        type_kind == CXType_ObjCInterface);
     auto decl = clang_getTypeDeclaration(type);
-    if constexpr (type_kind != CXType_Unexposed) {
-        assert(type.kind == type_kind);
-        assert(is_valid(decl));
-    }
+    assert(type.kind == type_kind);
+    assert(is_valid(decl));
 
     std::string decl_usr;
     bool unnamed;
@@ -460,8 +469,6 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
     NamedTypeSymbol::Kind symbol_kind;
     if constexpr (type_kind == CXType_Typedef) {
         symbol_kind = NamedTypeSymbol::Kind::TypeDef;
-    } else if constexpr (type_kind == CXType_Unexposed) {
-        symbol_kind = NamedTypeSymbol::Kind::Unexposed;
     } else if constexpr (type_kind == CXType_Enum) {
         symbol_kind = NamedTypeSymbol::Kind::Enum;
     } else if constexpr (type_kind == CXType_ObjCInterface) {
@@ -473,14 +480,7 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
     }
 
     std::string name;
-    if constexpr (type_kind == CXType_Unexposed) {
-        if (is_valid(decl)) {
-            name = as_string(clang_getCursorSpelling(decl));
-        } else {
-            String type_name(clang_getTypeSpelling(type));
-            name = std::string(get_unqualified_type_name(type_name));
-        }
-    } else if constexpr (type_kind == CXType_Record || type_kind == CXType_Enum) {
+    if constexpr (type_kind == CXType_Record || type_kind == CXType_Enum) {
         if (unnamed) {
             name = new_anonymous_name(decl);
         } else {
@@ -534,8 +534,6 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
                 return target;
             }
             symbol = &universe.register_type<TypeAliasSymbol>(std::move(name), get_location(decl), std::move(target));
-        } else if constexpr (type_kind == CXType_Unexposed) {
-            symbol = &create_unexposed_type_symbol(type, std::move(name));
         } else {
             auto loc = get_location(decl);
             if (loc.is_null()) {
@@ -880,7 +878,7 @@ Type SourceScanner::type_like_symbol(const CXType& type, Nullability nullability
             return type_like_symbol(clang_Type_getNamedType(type), nullability);
 
         case CXType_Unexposed:
-            return get_named_type<CXType_Unexposed>(type, nullability);
+            return Type(get_unexposed_type_symbol(type), nullability);
 
         case CXType_ObjCTypeParam:
             return get_type_parameter(type, nullability);
@@ -934,7 +932,7 @@ Type SourceScanner::type_like_symbol(const CXType& type, Nullability nullability
 
             auto* primitive_type_symbol = primitive_type(type);
             return primitive_type_symbol ? Type(*primitive_type_symbol)
-                                         : get_named_type<CXType_Unexposed>(type, nullability);
+                                         : Type(get_unexposed_type_symbol(type), nullability);
         }
     }
 }
