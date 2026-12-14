@@ -332,6 +332,32 @@ Type SourceScanner::create_func_like_type(BuiltInTypeSymbol& func_like_symbol, c
     return {func_like_symbol, std::move(parameters)};
 }
 
+template <class... Q> [[nodiscard]] static std::string_view remove_qualifiers(std::string_view str, Q&&... qualifiers)
+{
+    bool removed;
+    do {
+        removed = false;
+        (..., [&str, &removed](auto&& qualifier) {
+            if (starts_with(str, qualifier)) {
+                str = str.substr(qualifier.size());
+                removed = true;
+            }
+        }(std::forward<Q>(qualifiers)));
+    } while (removed);
+    return str;
+}
+
+[[nodiscard]] static std::string_view get_unqualified_type_name(std::string_view name)
+{
+    return remove_qualifiers(name, "const "sv, "volatile "sv, "restrict "sv);
+}
+
+[[nodiscard]] static std::string_view get_unqualified_type_name(const String& name)
+{
+    assert(!name.empty());
+    return get_unqualified_type_name(name.string_view());
+}
+
 std::string SourceScanner::new_anonymous_name(const CXCursor& decl)
 {
     assert(clang_Cursor_isAnonymous(decl));
@@ -448,7 +474,12 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
 
     std::string name;
     if constexpr (type_kind == CXType_Unexposed) {
-        name = as_string(is_valid(decl) ? clang_getCursorSpelling(decl) : clang_getTypeSpelling(type));
+        if (is_valid(decl)) {
+            name = as_string(clang_getCursorSpelling(decl));
+        } else {
+            String type_name(clang_getTypeSpelling(type));
+            name = std::string(get_unqualified_type_name(type_name));
+        }
     } else if constexpr (type_kind == CXType_Record || type_kind == CXType_Enum) {
         if (unnamed) {
             name = new_anonymous_name(decl);
@@ -461,7 +492,8 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
                 // In such a case clang_getTypeSpelling applied to the type of this unnamed
                 // cursor returns the name of the typedef (sic!).  Do not ask why but that is
                 // very convenient for us.
-                name = as_string(clang_getTypeSpelling(type));
+                String type_name(clang_getTypeSpelling(type));
+                name = std::string(get_unqualified_type_name(type_name));
             }
         }
     } else {
@@ -577,13 +609,7 @@ struct UndecorateResult {
 
 [[nodiscard]] static std::string_view remove_arc_ownership_qualifier(std::string_view str)
 {
-    constexpr std::string_view arc_qualifiers[] = {"__strong ", "__weak ", "__unsafe_unretained ", "__autoreleasing "};
-    for (const auto qualifier : arc_qualifiers) {
-        if (starts_with(str, qualifier)) {
-            return str.substr(qualifier.size());
-        }
-    }
-    return str;
+    return remove_qualifiers(str, "__strong "sv, "__weak "sv, "__unsafe_unretained "sv, "__autoreleasing "sv);
 }
 
 /**
@@ -603,7 +629,7 @@ struct UndecorateResult {
  */
 [[nodiscard]] static UndecorateResult undecorate_parameter_type_name(std::string_view decorated_type_name)
 {
-    auto without_prefix = remove_arc_ownership_qualifier(remove_prefix(decorated_type_name, "const "));
+    auto without_prefix = remove_arc_ownership_qualifier(get_unqualified_type_name(decorated_type_name));
     auto opening_bracket = without_prefix.find('<');
     if (opening_bracket == std::string_view::npos || without_prefix.back() != '>') {
         return {without_prefix, {}};
