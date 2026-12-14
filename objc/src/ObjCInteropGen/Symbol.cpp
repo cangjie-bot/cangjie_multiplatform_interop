@@ -166,12 +166,16 @@ bool FileLevelSymbol::set_reference_level(unsigned new_reference_level) noexcept
     return true;
 }
 
-void FileLevelSymbol::set_definition_location(const Location& location)
+FileLevelSymbol::FileLevelSymbol(std::string name, const Location& location) : Symbol(std::move(name))
 {
-    assert(!input_file_);
-    input_file_ = &inputs[location.file_];
-    location_ = location.pos_;
-    input_file_->add_symbol(*this);
+    if (location.is_null()) {
+        reference_level_ = 0;
+    } else {
+        reference_level_ = UNLIMITED_CLOSURE_DEPTH;
+        input_file_ = &inputs[location.file_];
+        location_ = location.pos_;
+        input_file_->add_symbol(*this);
+    }
 }
 
 const std::unordered_set<FileLevelSymbol*>& FileLevelSymbol::referenced_by_symbols() const noexcept
@@ -872,7 +876,7 @@ bool EnumDeclarationSymbol::visit_referenced_types(const FileLevelSymbolScanner&
 }
 
 UnexposedTypeSymbol::UnexposedTypeSymbol(std::string name, size_t size, Kind kind)
-    : NamedTypeSymbol(NamedTypeSymbol::Kind::Unexposed, std::move(name)),
+    : NamedTypeSymbol(NamedTypeSymbol::Kind::Unexposed, std::move(name), {}),
       underlying_type_(Universe::get().get_unexposed_type(size, kind))
 {
 }
@@ -899,8 +903,8 @@ void UnexposedTypeSymbol::print(StructuredString& stream, PrintFormat format) co
     }
 }
 
-TypeDeclarationSymbol::TypeDeclarationSymbol(const Kind kind, std::string name) noexcept
-    : NamedTypeSymbol(kind, std::move(name)),
+TypeDeclarationSymbol::TypeDeclarationSymbol(Kind kind, std::string name, const Location& location)
+    : NamedTypeSymbol(kind, std::move(name), location),
       is_ctype_(is_ctype_by_default(kind)),
       contains_pointer_or_func_(false),
       transformed_(false)
@@ -974,7 +978,7 @@ void TypeDeclarationSymbol::add_member_method(
             assert(false);
             return;
     }
-    members_.emplace_back(std::move(name), kind, std::move(return_type), std::move(parameters), modifiers);
+    members_.emplace_back(std::move(name), Location{}, kind, std::move(return_type), std::move(parameters), modifiers);
 }
 
 void TypeDeclarationSymbol::add_constructor(std::string name, Type return_type, std::vector<ParameterSymbol> parameters)
@@ -992,7 +996,7 @@ void TypeDeclarationSymbol::add_constructor(std::string name, Type return_type, 
             return;
     }
     assert(is(Kind::Interface) || is(Kind::Protocol));
-    members_.emplace_back(std::move(name), kind, std::move(return_type), std::move(parameters));
+    members_.emplace_back(std::move(name), Location{}, kind, std::move(return_type), std::move(parameters));
 }
 
 void TypeDeclarationSymbol::add_field(std::string name, Type type, Modifiers modifiers)
@@ -1006,7 +1010,8 @@ void TypeDeclarationSymbol::add_field(std::string name, Type type, Modifiers mod
     assert(name.empty() ||
         all_of_members([&name](const auto& member) { return !member.is_field() || member.name() != name; }));
 
-    auto& member = members_.emplace_back(std::move(name), NonTypeSymbol::Kind::Field, std::move(type), modifiers);
+    auto& member =
+        members_.emplace_back(std::move(name), Location{}, NonTypeSymbol::Kind::Field, std::move(type), modifiers);
     if (is_ctype_ && !member.return_type().is_ctype()) {
         is_ctype_ = false;
     }
@@ -1020,8 +1025,8 @@ void TypeDeclarationSymbol::add_instance_variable(std::string name, Type type, M
     assert(is(Kind::Interface));
     assert(all_of_members([&name](const auto& member) { return member.name() != name; }));
 
-    auto& ivar =
-        members_.emplace_back(std::move(name), NonTypeSymbol::Kind::InstanceVariable, std::move(type), modifiers);
+    auto& ivar = members_.emplace_back(
+        std::move(name), Location{}, NonTypeSymbol::Kind::InstanceVariable, std::move(type), modifiers);
     if (is_ctype_ && !ivar.return_type().is_ctype()) {
         is_ctype_ = false;
     }
@@ -1164,8 +1169,8 @@ bool TypeDeclarationSymbol::any_of_members(Pred cond) const noexcept(noexcept(co
     return std::any_of(members_.cbegin(), members_.cend(), [cond](const auto& member) { return cond(member); });
 }
 
-TypeAliasSymbol::TypeAliasSymbol(std::string name, Type target) noexcept
-    : NamedTypeSymbol(Kind::TypeDef, std::move(name)), target_(std::move(target))
+TypeAliasSymbol::TypeAliasSymbol(std::string name, const Location& location, Type target)
+    : NamedTypeSymbol(Kind::TypeDef, std::move(name), location), target_(std::move(target))
 {
 }
 
@@ -1247,9 +1252,9 @@ static void selector_to_cj_name(NonTypeSymbol& member)
     member.rename(std::move(new_name));
 }
 
-[[nodiscard]] NonTypeSymbol::NonTypeSymbol(std::string name, Kind kind, Type return_type,
-    std::vector<ParameterSymbol> parameters, Modifiers modifiers) noexcept
-    : FileLevelSymbol(std::move(name)),
+[[nodiscard]] NonTypeSymbol::NonTypeSymbol(std::string name, const Location& location, Kind kind, Type return_type,
+    std::vector<ParameterSymbol> parameters, Modifiers modifiers)
+    : FileLevelSymbol(std::move(name), location),
       kind_(kind),
       modifiers_(modifiers),
       return_type_(std::move(return_type)),
@@ -1258,14 +1263,15 @@ static void selector_to_cj_name(NonTypeSymbol& member)
     selector_to_cj_name(*this);
 }
 
-[[nodiscard]] NonTypeSymbol::NonTypeSymbol(std::string name, Kind kind, Type return_type, Modifiers modifiers) noexcept
-    : NonTypeSymbol(std::move(name), kind, std::move(return_type), std::vector<ParameterSymbol>{}, modifiers)
+[[nodiscard]] NonTypeSymbol::NonTypeSymbol(
+    std::string name, const Location& location, Kind kind, Type return_type, Modifiers modifiers)
+    : NonTypeSymbol(std::move(name), location, kind, std::move(return_type), std::vector<ParameterSymbol>{}, modifiers)
 {
 }
 
 [[nodiscard]] NonTypeSymbol::NonTypeSymbol(
-    std::string name, std::string getter, std::string setter, Modifiers modifiers) noexcept
-    : FileLevelSymbol(std::move(name)),
+    std::string name, std::string getter, std::string setter, Modifiers modifiers)
+    : FileLevelSymbol(std::move(name), {}),
       kind_(Kind::Property),
       modifiers_(modifiers),
       getter_(getter == this->name() ? std::string() : std::move(getter)),

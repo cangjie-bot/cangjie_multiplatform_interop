@@ -34,11 +34,11 @@ Universe& Universe::get()
     return *get_optional();
 }
 
-NonTypeSymbol& TopLevel::add_function(
-    std::string name, Type return_type, std::vector<ParameterSymbol> parameters, Modifiers modifiers)
+NonTypeSymbol& TopLevel::add_function(std::string name, const Location& location, Type return_type,
+    std::vector<ParameterSymbol> parameters, Modifiers modifiers)
 {
-    auto& func = members_.emplace_back(
-        std::move(name), NonTypeSymbol::Kind::GlobalFunction, std::move(return_type), std::move(parameters), modifiers);
+    auto& func = members_.emplace_back(std::move(name), location, NonTypeSymbol::Kind::GlobalFunction,
+        std::move(return_type), std::move(parameters), modifiers);
     member_set_.insert(&func);
     return func;
 }
@@ -89,9 +89,9 @@ Universe::Universe(size_t char_width, size_t bool_width, Private)
       uint64_("UInt64", PrimitiveTypeCategory::UnsignedInteger, bit_width_64),
       float32_("Float32", PrimitiveTypeCategory::FloatingPoint, bit_width_32),
       float64_("Float64", PrimitiveTypeCategory::FloatingPoint, bit_width_64),
-      class_(NamedTypeSymbol::Kind::Interface, "ObjCClass"),
-      id_(NamedTypeSymbol::Kind::Protocol, "ObjCId"),
-      sel_(NamedTypeSymbol::Kind::Interface, "SEL" /* "ObjCSelector" */),
+      class_(NamedTypeSymbol::Kind::Interface, "ObjCClass", {}),
+      id_(NamedTypeSymbol::Kind::Protocol, "ObjCId", {}),
+      sel_(NamedTypeSymbol::Kind::Interface, "SEL" /* "ObjCSelector" */, {}),
 
       // `pointer_` and `func_` do not have fixed names.  They can be "CPointer/CFunc"
       // or "ObjCPointer/ObjCFunc", depending on the parameter types.
@@ -122,12 +122,6 @@ Universe::Universe(size_t char_width, size_t bool_width, Private)
     register_type(class_);
     register_type(id_);
     register_type(sel_);
-
-    // These types are ObjC built-ins.  They are not subjects for closure-depth
-    // filtering, their reference levels must be initially zero.
-    class_.set_zero_reference_level();
-    id_.set_zero_reference_level();
-    sel_.set_zero_reference_level();
 }
 
 PrimitiveTypeSymbol* Universe::get_signed_integer(size_t size) noexcept
@@ -252,10 +246,10 @@ Type Universe::get_unexposed_type(size_t size, UnexposedTypeSymbol::Kind kind) n
     }
 }
 
-NonTypeSymbol& Universe::register_top_level_function(
-    std::string name, Type return_type, std::vector<ParameterSymbol> parameters, Modifiers modifiers)
+NonTypeSymbol& Universe::register_top_level_function(std::string name, const Location& location, Type return_type,
+    std::vector<ParameterSymbol> parameters, Modifiers modifiers)
 {
-    return top_level_.add_function(std::move(name), std::move(return_type), std::move(parameters), modifiers);
+    return top_level_.add_function(std::move(name), location, std::move(return_type), std::move(parameters), modifiers);
 }
 
 [[nodiscard]] static TypeNamespace kind_to_typename(NamedTypeSymbol::Kind kind) noexcept

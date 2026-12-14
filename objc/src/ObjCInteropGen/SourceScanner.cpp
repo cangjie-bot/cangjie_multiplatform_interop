@@ -282,15 +282,6 @@ static std::ostream& operator<<(std::ostream& stream, const String& string)
     return location.file_.stem().u8string();
 }
 
-static void set_definition_location(const CXCursor& decl, FileLevelSymbol& symbol)
-{
-    assert(is_valid(decl));
-    auto loc = get_location(decl);
-    if (!loc.is_null()) {
-        symbol.set_definition_location(loc);
-    }
-}
-
 template <class Decl>
 [[nodiscard]] static const std::enable_if_t<std::is_base_of_v<clang::Decl, Decl>, Decl>& cursor_to_decl(
     const CXCursor& cursor)
@@ -510,11 +501,7 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
                 }
                 return target;
             }
-            symbol = new TypeAliasSymbol(std::move(name), std::move(target));
-            auto loc = get_location(decl);
-            if (!loc.is_null()) {
-                symbol->set_definition_location(loc);
-            }
+            symbol = new TypeAliasSymbol(std::move(name), get_location(decl), std::move(target));
         } else if constexpr (type_kind == CXType_Unexposed) {
             symbol = &create_unexposed_type_symbol(type, std::move(name));
         } else {
@@ -528,8 +515,7 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
                     // the normal mode (but not in experimental).  Also, it is not a subject for
                     // closure-depth filtering, so its reference level is initially zero.
                     if (name == "Protocol") {
-                        symbol = new TypeDeclarationSymbol(symbol_kind, std::move(name));
-                        symbol->set_zero_reference_level();
+                        symbol = new TypeDeclarationSymbol(symbol_kind, std::move(name), loc);
                     } else {
                         // A built-in declaration that has no file location.  Represent it as unexposed.
                         symbol = &create_unexposed_type_symbol(type, std::move(name));
@@ -543,9 +529,9 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
                     auto underlying_type = clang_getEnumDeclIntegerType(decl);
                     assert(is_valid(underlying_type));
                     symbol = new EnumDeclarationSymbol(
-                        std::move(name), type_like_symbol(underlying_type).symbol().as<NamedTypeSymbol>());
+                        std::move(name), loc, type_like_symbol(underlying_type).symbol().as<NamedTypeSymbol>());
                 } else {
-                    symbol = new TypeDeclarationSymbol(symbol_kind, std::move(name));
+                    symbol = new TypeDeclarationSymbol(symbol_kind, std::move(name), loc);
                 }
                 if constexpr (type_kind == CXType_Record || type_kind == CXType_Enum) {
                     if (unnamed) {
@@ -553,7 +539,6 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
                         unnamed_decls_.try_emplace(std::move(decl_usr), symbol);
                     }
                 }
-                symbol->set_definition_location(loc);
             }
         }
 
@@ -571,9 +556,8 @@ static TypeDeclarationSymbol& get_type_declaration(const CXCursor& cursor, Named
     if (result) {
         return result->as<TypeDeclarationSymbol>();
     }
-    auto& new_result = *new TypeDeclarationSymbol(kind, name.string());
+    auto& new_result = *new TypeDeclarationSymbol(kind, name.string(), get_location(cursor));
     universe.register_type(new_result);
-    set_definition_location(cursor, new_result);
     return new_result;
 }
 
@@ -681,8 +665,8 @@ struct UndecorateResult {
 
 class CategoryDeclarationSymbol final : public TypeDeclarationSymbol {
 public:
-    explicit CategoryDeclarationSymbol(std::string name, TypeDeclarationSymbol& interface) noexcept
-        : TypeDeclarationSymbol(Kind::Category, std::move(name)), interface_(&interface)
+    explicit CategoryDeclarationSymbol(std::string name, TypeDeclarationSymbol& interface)
+        : TypeDeclarationSymbol(Kind::Category, std::move(name), {}), interface_(&interface)
     {
     }
 
@@ -987,9 +971,8 @@ void SourceScanner::add_top_level_function(const CXCursor& cursor)
     auto return_type = type_like_symbol(clang_getCursorResultType(cursor));
     auto params = get_function_parameters(cursor);
     Modifiers modifiers = has_overloadable_attribute(cursor) ? ModifierOverloadable : 0;
-    auto& symbol = Universe::get().register_top_level_function(
-        name.string(), std::move(return_type), std::move(params), modifiers);
-    set_definition_location(cursor, symbol);
+    Universe::get().register_top_level_function(
+        name.string(), get_location(cursor), std::move(return_type), std::move(params), modifiers);
 }
 
 Type SourceScanner::get_method_result_type(const CXCursor& method_cursor)

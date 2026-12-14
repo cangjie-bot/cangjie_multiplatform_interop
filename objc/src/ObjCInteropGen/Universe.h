@@ -93,8 +93,8 @@ public:
         return Collection(members_);
     }
 
-    [[nodiscard]] NonTypeSymbol& add_function(
-        std::string name, Type return_type, std::vector<ParameterSymbol> parameters, Modifiers modifiers);
+    [[nodiscard]] NonTypeSymbol& add_function(std::string name, const Location& location, Type return_type,
+        std::vector<ParameterSymbol> parameters, Modifiers modifiers);
 
     const NonTypeSymbol* find_function(std::string_view name) const noexcept;
 
@@ -169,8 +169,8 @@ public:
 
     [[nodiscard]] static Universe& get();
 
-    [[nodiscard]] NonTypeSymbol& register_top_level_function(
-        std::string name, Type return_type, std::vector<ParameterSymbol> parameters, Modifiers modifiers);
+    NonTypeSymbol& register_top_level_function(std::string name, const Location& location, Type return_type,
+        std::vector<ParameterSymbol> parameters, Modifiers modifiers);
 
     void register_type(NamedTypeSymbol& symbol);
 
