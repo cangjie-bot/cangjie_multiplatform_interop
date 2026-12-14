@@ -106,6 +106,8 @@ private:
 
     template <CXTypeKind kind> [[nodiscard]] Type get_named_type(const CXType& type, Nullability nullability);
 
+    [[nodiscard]] NamedTypeSymbol& get_class_symbol(const CXType& type);
+
     [[nodiscard]] Type create_func_like_type(BuiltInTypeSymbol& func_like_symbol, const CXType& type);
 
     [[nodiscard]] Type type_like_symbol(const CXType& type, Nullability nullability = Nullability::Unspecified);
@@ -428,8 +430,7 @@ NamedTypeSymbol& SourceScanner::get_unexposed_type_symbol(const CXType& type)
 
 template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType& type, Nullability nullability)
 {
-    static_assert(type_kind == CXType_Record || type_kind == CXType_Enum || type_kind == CXType_Typedef ||
-        type_kind == CXType_ObjCInterface);
+    static_assert(type_kind == CXType_Record || type_kind == CXType_Enum || type_kind == CXType_Typedef);
     auto decl = clang_getTypeDeclaration(type);
     assert(type.kind == type_kind);
     assert(is_valid(decl));
@@ -463,6 +464,7 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
             }
         }
     } else {
+        static_assert(type_kind == CXType_Typedef);
         unnamed = false;
     }
 
@@ -471,9 +473,6 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
         symbol_kind = NamedTypeSymbol::Kind::TypeDef;
     } else if constexpr (type_kind == CXType_Enum) {
         symbol_kind = NamedTypeSymbol::Kind::Enum;
-    } else if constexpr (type_kind == CXType_ObjCInterface) {
-        symbol_kind =
-            decl.kind == CXCursor_ObjCProtocolDecl ? NamedTypeSymbol::Kind::Protocol : NamedTypeSymbol::Kind::Interface;
     } else {
         static_assert(type_kind == CXType_Record);
         symbol_kind = decl.kind == CXCursor_UnionDecl ? NamedTypeSymbol::Kind::Union : NamedTypeSymbol::Kind::Struct;
@@ -497,6 +496,7 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
             }
         }
     } else {
+        static_assert(type_kind == CXType_Typedef);
         name = as_string(clang_getCursorSpelling(decl));
     }
     assert(!name.empty());
@@ -535,25 +535,11 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
             }
             symbol = &universe.register_type<TypeAliasSymbol>(std::move(name), get_location(decl), std::move(target));
         } else {
+            static_assert(type_kind == CXType_Record || type_kind == CXType_Enum);
             auto loc = get_location(decl);
             if (loc.is_null()) {
-                if constexpr (type_kind == CXType_ObjCInterface) {
-                    // The only CXType_ObjCInterface type without a declaration in a source file
-                    // must be the built-in class Protocol.  Currently it is not supported by
-                    // interop and has no declaration at the Cangjie side either.  However, we
-                    // create the corresponding symbol.  References to it will be commented out in
-                    // the normal mode (but not in experimental).  Also, it is not a subject for
-                    // closure-depth filtering, so its reference level is initially zero.
-                    if (name == "Protocol") {
-                        symbol = &universe.register_type<TypeDeclarationSymbol>(symbol_kind, std::move(name), loc);
-                    } else {
-                        // A built-in declaration that has no file location.  Represent it as unexposed.
-                        symbol = &create_unexposed_type_symbol(type, std::move(name));
-                    }
-                } else {
-                    // A built-in declaration that has no file location.  Represent it as unexposed.
-                    symbol = &create_unexposed_type_symbol(type, std::move(name));
-                }
+                // A built-in declaration that has no file location.  Represent it as unexposed.
+                symbol = &create_unexposed_type_symbol(type, std::move(name));
             } else {
                 if constexpr (type_kind == CXType_Enum) {
                     auto underlying_type = clang_getEnumDeclIntegerType(decl);
@@ -561,18 +547,48 @@ template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType&
                     symbol = &universe.register_type<EnumDeclarationSymbol>(
                         std::move(name), loc, type_like_symbol(underlying_type).symbol().as<NamedTypeSymbol>());
                 } else {
+                    static_assert(type_kind == CXType_Record);
                     symbol = &universe.register_type<TypeDeclarationSymbol>(symbol_kind, std::move(name), loc);
                 }
-                if constexpr (type_kind == CXType_Record || type_kind == CXType_Enum) {
-                    if (unnamed) {
-                        assert(unnamed_decls_.find(decl_usr) == unnamed_decls_.end());
-                        unnamed_decls_.try_emplace(std::move(decl_usr), symbol);
-                    }
+                if (unnamed) {
+                    assert(unnamed_decls_.find(decl_usr) == unnamed_decls_.end());
+                    unnamed_decls_.try_emplace(std::move(decl_usr), symbol);
                 }
             }
         }
     }
     return Type(*symbol, nullability);
+}
+
+NamedTypeSymbol& SourceScanner::get_class_symbol(const CXType& type)
+{
+    assert(type.kind == CXType_ObjCInterface);
+    auto decl = clang_getTypeDeclaration(type);
+    assert(is_valid(decl));
+    assert(decl.kind == CXCursor_ObjCInterfaceDecl);
+    String cx_name(clang_getCursorSpelling(decl));
+    assert(!cx_name.empty());
+    auto& universe = Universe::get();
+    auto* symbol = universe.type(NamedTypeSymbol::Kind::Interface, cx_name.string_view());
+    if (symbol) {
+        return *symbol;
+    }
+    auto s_name = cx_name.string();
+    auto loc = get_location(decl);
+    if (!loc.is_null()) {
+        return universe.register_type<TypeDeclarationSymbol>(NamedTypeSymbol::Kind::Interface, std::move(s_name), loc);
+    }
+    // The only CXType_ObjCInterface type without a declaration in a source file
+    // must be the built-in class Protocol.  Currently it is not supported by
+    // interop and has no declaration at the Cangjie side either.  However, we
+    // create the corresponding symbol.  References to it will be commented out in
+    // the normal mode (but not in experimental).  Also, it is not a subject for
+    // closure-depth filtering, so its reference level is initially zero.
+    if (s_name == "Protocol") {
+        return universe.register_type<TypeDeclarationSymbol>(NamedTypeSymbol::Kind::Interface, std::move(s_name), loc);
+    }
+    // A built-in declaration that has no file location.  Represent it as unexposed.
+    return create_unexposed_type_symbol(type, std::move(s_name));
 }
 
 static TypeDeclarationSymbol& get_type_declaration(const CXCursor& cursor, NamedTypeSymbol::Kind kind)
@@ -913,7 +929,7 @@ Type SourceScanner::type_like_symbol(const CXType& type, Nullability nullability
 
         case CXType_ObjCInterface:
             assert(clang_getCanonicalType(type) == type);
-            return get_named_type<CXType_ObjCInterface>(type, nullability);
+            return Type(get_class_symbol(type), nullability);
 
         case CXType_Typedef:
             // It makes sense to call clang_getCanonicalType(type) if needed
