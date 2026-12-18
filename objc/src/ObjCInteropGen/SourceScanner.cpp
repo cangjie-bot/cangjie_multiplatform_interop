@@ -102,7 +102,16 @@ private:
 
     [[nodiscard]] std::string new_anonymous_name(const CXCursor& decl);
 
-    template <CXTypeKind kind> [[nodiscard]] Type get_named_type(const CXType& type, Nullability nullability);
+    [[nodiscard]] NamedTypeSymbol& get_unexposed_type_symbol(const CXType& type);
+
+    [[nodiscard]] EnumDeclarationSymbol& create_enum_symbol(
+        const CXCursor& decl, std::string name, const Location& loc);
+
+    template <CXTypeKind kind> [[nodiscard]] NamedTypeSymbol& get_struct_union_enum_symbol(const CXType& type);
+
+    [[nodiscard]] Type get_alias_type(const CXType& type, Nullability nullability);
+
+    [[nodiscard]] NamedTypeSymbol& get_class_symbol(const CXType& type);
 
     [[nodiscard]] Type create_func_like_type(BuiltInTypeSymbol& func_like_symbol, const CXType& type);
 
@@ -167,7 +176,7 @@ ClangSessionImpl::~ClangSessionImpl()
     clang_disposeIndex(index());
 }
 
-class String {
+class String : NonCopyable {
 public:
     explicit String(CXString string) noexcept : string_(string)
     {
@@ -213,17 +222,17 @@ static std::ostream& operator<<(std::ostream& stream, const String& string)
     return String(string).string();
 }
 
-[[nodiscard]] static bool is_valid(const CXCursor& cursor)
+[[nodiscard]] static bool is_valid(const CXCursor& cursor) noexcept
 {
     return !clang_isInvalid(cursor.kind);
 }
 
-[[nodiscard]] static bool is_valid(const CXType& type)
+[[nodiscard]] static bool is_valid(const CXType& type) noexcept
 {
     return type.kind != CXType_Invalid;
 }
 
-[[nodiscard]] static bool is_canonical(const CXCursor& cursor)
+[[nodiscard]] static bool is_canonical(const CXCursor& cursor) noexcept
 {
     assert(is_valid(cursor));
     const auto canonical = clang_getCanonicalCursor(cursor);
@@ -231,7 +240,7 @@ static std::ostream& operator<<(std::ostream& stream, const String& string)
     return cursor == canonical;
 }
 
-[[nodiscard]] static bool is_defining(const CXCursor& cursor)
+[[nodiscard]] static bool is_defining(const CXCursor& cursor) noexcept
 {
     assert(is_valid(cursor));
     const auto definition = clang_getCursorDefinition(cursor);
@@ -240,7 +249,7 @@ static std::ostream& operator<<(std::ostream& stream, const String& string)
     return cursor == definition;
 }
 
-[[nodiscard]] static bool is_defining(const CXType& type, const CXCursor& cursor)
+[[nodiscard]] static bool is_defining(const CXType& type, const CXCursor& cursor) noexcept
 {
     assert(is_valid(type));
     assert(is_valid(cursor));
@@ -249,7 +258,7 @@ static std::ostream& operator<<(std::ostream& stream, const String& string)
     return cursor == declaration;
 }
 
-[[nodiscard]] static bool is_null_location(const CXSourceLocation& loc)
+[[nodiscard]] static bool is_null_location(const CXSourceLocation& loc) noexcept
 {
     return clang_equalLocations(loc, clang_getNullLocation());
 }
@@ -280,15 +289,6 @@ static std::ostream& operator<<(std::ostream& stream, const String& string)
     auto location = get_location(decl);
     assert(location.file_.has_stem());
     return location.file_.stem().u8string();
-}
-
-static void set_definition_location(const CXCursor& decl, FileLevelSymbol& symbol)
-{
-    assert(is_valid(decl));
-    auto loc = get_location(decl);
-    if (!loc.is_null()) {
-        symbol.set_definition_location(loc);
-    }
 }
 
 template <class Decl>
@@ -341,8 +341,49 @@ Type SourceScanner::create_func_like_type(BuiltInTypeSymbol& func_like_symbol, c
     return {func_like_symbol, std::move(parameters)};
 }
 
+template <class... Q> [[nodiscard]] static std::string_view remove_qualifiers(std::string_view str, Q&&... qualifiers)
+{
+    bool removed;
+    do {
+        removed = false;
+        (..., [&str, &removed](auto&& qualifier) {
+            if (starts_with(str, qualifier)) {
+                str = str.substr(qualifier.size());
+                removed = true;
+            }
+        }(std::forward<Q>(qualifiers)));
+    } while (removed);
+    return str;
+}
+
+[[nodiscard]] static std::string_view get_unqualified_type_name(std::string_view name)
+{
+    return remove_qualifiers(name, "const "sv, "volatile "sv, "restrict "sv);
+}
+
+[[nodiscard]] static std::string_view get_unqualified_type_name(const String& name)
+{
+    assert(!name.empty());
+    return get_unqualified_type_name(name.string_view());
+}
+
 std::string SourceScanner::new_anonymous_name(const CXCursor& decl)
 {
+    // This is an unnamed (not anonymous) struct/union/enum.  Like this:
+    //
+    // struct {} x;
+    // union {} y;
+    // enum { a };
+    // enum { b } x;
+    //
+    // NOTE. For unnamed struct/union/enum used to declare a typedef:
+    //
+    // typedef struct {} A;
+    // typedef union {} B;
+    // typedef enum { a } A;
+    //
+    // 'clang_Cursor_isAnonymous' returns false.  They are processed in
+    // 'get_struct_union_enum_name'.
     assert(clang_Cursor_isAnonymous(decl));
     auto file_name_original = declaring_file_name(decl);
     std::string file_name;
@@ -362,6 +403,34 @@ std::string SourceScanner::new_anonymous_name(const CXCursor& decl)
     return "__" + file_name + '_' + std::to_string(index);
 }
 
+[[nodiscard]] static std::string get_struct_union_enum_name(const CXCursor& decl, const CXType& type)
+{
+    assert(!clang_Cursor_isAnonymous(decl));
+    String name(clang_getCursorSpelling(decl));
+    if constexpr (CLANG_VERSION_MAJOR >= 16) {
+        assert(!name.empty());
+        return name.string();
+    } else {
+        if (!name.empty()) {
+            return name.string();
+        }
+        // This is an unnamed (not anonymous) struct/union/enum used to declare a
+        // typedef.  Like this:
+        //
+        // typedef struct {} A;
+        // typedef union {} B;
+        // typedef enum { a } A;
+        //
+        // In clang versions >=16, no additional processing is needed, because
+        // 'clang_getCursorSpelling' returns the name of the typedef.
+        //
+        // In older versions, 'clang_getCursorSpelling' returns an empty string.  In
+        // this case we use 'clang_getTypeSpelling' for obtaining the name.
+        String type_name(clang_getTypeSpelling(type));
+        return std::string(get_unqualified_type_name(type_name));
+    }
+}
+
 [[nodiscard]] static Nullability get_nullability(const CXType& type)
 {
     switch (clang_Type_getNullability(type)) {
@@ -377,6 +446,39 @@ std::string SourceScanner::new_anonymous_name(const CXCursor& decl)
     }
 }
 
+constexpr std::string_view str_id = "id";
+constexpr std::string_view str_class = "Class";
+constexpr std::string_view str_sel = "SEL";
+
+[[nodiscard]] static NamedTypeSymbol* get_typedef_symbol(const CXCursor& cursor, std::string_view name) noexcept
+{
+    assert(cursor.kind == CXCursor_TypedefDecl);
+    auto& universe = Universe::get();
+    if constexpr (CLANG_VERSION_MAJOR >= 22) {
+        auto cx_target = clang_getTypedefDeclUnderlyingType(cursor);
+        assert(is_valid(cx_target));
+        switch (cx_target.kind) {
+            case CXType_ObjCId:
+                if (name == str_id) {
+                    return &universe.id();
+                }
+                break;
+            case CXType_ObjCClass:
+                if (name == str_class) {
+                    return &universe.clazz();
+                }
+                break;
+            case CXType_ObjCSel:
+                if (name == str_sel) {
+                    return &universe.sel();
+                }
+                break;
+            default:
+                break;
+        }
+    }
+    return universe.type(NamedTypeSymbol::Kind::TypeDef, name);
+}
 [[nodiscard]] static UnexposedTypeSymbol::Kind get_unexposed_type_kind(const CXType& type)
 {
     const auto& cpp_type = *type_to_qual_type(type);
@@ -394,173 +496,162 @@ std::string SourceScanner::new_anonymous_name(const CXCursor& decl)
 [[nodiscard]] static UnexposedTypeSymbol& create_unexposed_type_symbol(const CXType& type, std::string name)
 {
     auto size = clang_Type_getSizeOf(type);
-    return *new UnexposedTypeSymbol(
+    return Universe::get().register_type<UnexposedTypeSymbol>(
         std::move(name), size < 0 ? 0 : static_cast<size_t>(size), get_unexposed_type_kind(type));
 }
 
-template <CXTypeKind type_kind> Type SourceScanner::get_named_type(const CXType& type, Nullability nullability)
+NamedTypeSymbol& SourceScanner::get_unexposed_type_symbol(const CXType& type)
 {
-    static_assert(type_kind == CXType_Unexposed || type_kind == CXType_Record || type_kind == CXType_Enum ||
-        type_kind == CXType_Typedef || type_kind == CXType_ObjCInterface);
+    assert(!is_valid(clang_getTypeDeclaration(type)));
+    String name(clang_getTypeSpelling(type));
+    auto unqualified_name = get_unqualified_type_name(name);
+    auto* symbol = Universe::get().type(NamedTypeSymbol::Kind::Unexposed, unqualified_name);
+    return symbol ? *symbol : create_unexposed_type_symbol(type, std::string(unqualified_name));
+}
+
+[[nodiscard]] static TypeDeclarationSymbol& create_struct_union_symbol(
+    NamedTypeSymbol::Kind symbol_kind, std::string name, const Location& loc)
+{
+    assert(symbol_kind == NamedTypeSymbol::Kind::Struct || symbol_kind == NamedTypeSymbol::Kind::Union);
+    return Universe::get().register_type<TypeDeclarationSymbol>(symbol_kind, std::move(name), loc);
+}
+
+EnumDeclarationSymbol& SourceScanner::create_enum_symbol(const CXCursor& decl, std::string name, const Location& loc)
+{
+    assert(decl.kind == CXCursor_EnumDecl);
+    auto underlying_type = clang_getEnumDeclIntegerType(decl);
+    assert(is_valid(underlying_type));
+    return Universe::get().register_type<EnumDeclarationSymbol>(
+        std::move(name), loc, type_like_symbol(underlying_type).symbol().as<NamedTypeSymbol>());
+}
+
+template <CXTypeKind type_kind> NamedTypeSymbol& SourceScanner::get_struct_union_enum_symbol(const CXType& type)
+{
+    static_assert(type_kind == CXType_Record || type_kind == CXType_Enum);
     auto decl = clang_getTypeDeclaration(type);
-    if constexpr (type_kind != CXType_Unexposed) {
-        assert(type.kind == type_kind);
-        assert(is_valid(decl));
-    }
-
-    std::string decl_usr;
-    bool unnamed;
-    if constexpr (type_kind == CXType_Record || type_kind == CXType_Enum) {
-        if constexpr (type_kind == CXType_Record) {
-            if (clang_Cursor_isAnonymousRecordDecl(decl)) {
-                // This is an anonymous struct or union, like this:
-                //
-                // struct T {
-                //     struct {
-                //         int x;
-                //     };
-                // };
-                //
-                // Its members are considered to be members of the enclosing struct or union.  The structure itself is
-                // ignored and does not go to Cangjie.
-                return {};
-            }
-        }
-
-        unnamed = clang_Cursor_isAnonymous(decl);
-        if (unnamed) {
-            // This is a struct/union/enum without a tag (but not an anonymous struct/union).
-            decl_usr = as_string(clang_getCursorUSR(decl));
-            auto it = unnamed_decls_.find(decl_usr);
-            if (it != unnamed_decls_.end()) {
-                return Type(*it->second, nullability);
-            }
-        }
-    } else {
-        unnamed = false;
-    }
-
+    assert(decl.kind == CXCursor_StructDecl || decl.kind == CXCursor_UnionDecl || decl.kind == CXCursor_EnumDecl);
+    assert(!clang_Cursor_isAnonymousRecordDecl(decl) &&
+        "Anonymous struct must have been processed already in 'visit_impl'");
     NamedTypeSymbol::Kind symbol_kind;
-    if constexpr (type_kind == CXType_Typedef) {
-        symbol_kind = NamedTypeSymbol::Kind::TypeDef;
-    } else if constexpr (type_kind == CXType_Unexposed) {
-        symbol_kind = NamedTypeSymbol::Kind::Unexposed;
-    } else if constexpr (type_kind == CXType_Enum) {
+    if constexpr (type_kind == CXType_Record) {
+        symbol_kind = decl.kind == CXCursor_StructDecl ? NamedTypeSymbol::Kind::Struct : NamedTypeSymbol::Kind::Union;
+    } else {
         symbol_kind = NamedTypeSymbol::Kind::Enum;
-    } else if constexpr (type_kind == CXType_ObjCInterface) {
-        symbol_kind =
-            decl.kind == CXCursor_ObjCProtocolDecl ? NamedTypeSymbol::Kind::Protocol : NamedTypeSymbol::Kind::Interface;
-    } else {
-        static_assert(type_kind == CXType_Record);
-        symbol_kind = decl.kind == CXCursor_UnionDecl ? NamedTypeSymbol::Kind::Union : NamedTypeSymbol::Kind::Struct;
     }
-
-    std::string name;
-    if constexpr (type_kind == CXType_Unexposed) {
-        name = as_string(is_valid(decl) ? clang_getCursorSpelling(decl) : clang_getTypeSpelling(type));
-    } else if constexpr (type_kind == CXType_Record || type_kind == CXType_Enum) {
-        if (unnamed) {
-            name = new_anonymous_name(decl);
-        } else {
-            name = as_string(clang_getCursorSpelling(decl));
-            if (name.empty()) {
-                // This must be an unnamed (but not anonymous) struct/union/enum declared inside
-                // a typedef declaration, like this:
-                //     typedef struct {} A;
-                // In such a case clang_getTypeSpelling applied to the type of this unnamed
-                // cursor returns the name of the typedef (sic!).  Do not ask why but that is
-                // very convenient for us.
-                name = as_string(clang_getTypeSpelling(type));
-            }
+    if (clang_Cursor_isAnonymous(decl)) {
+        auto decl_usr = as_string(clang_getCursorUSR(decl));
+        auto it = unnamed_decls_.find(decl_usr);
+        if (it != unnamed_decls_.end()) {
+            return *it->second;
         }
-    } else {
-        name = as_string(clang_getCursorSpelling(decl));
+        auto name = new_anonymous_name(decl);
+        assert(!name.empty());
+        auto* symbol = Universe::get().type(symbol_kind, name);
+        if (symbol) {
+            return *symbol;
+        }
+        auto loc = get_location(decl);
+        assert(!loc.is_null());
+        if constexpr (type_kind == CXType_Record) {
+            symbol = &create_struct_union_symbol(symbol_kind, std::move(name), loc);
+        } else {
+            symbol = &create_enum_symbol(decl, std::move(name), loc);
+        }
+        assert(unnamed_decls_.find(decl_usr) == unnamed_decls_.end());
+        unnamed_decls_.try_emplace(std::move(decl_usr), symbol);
+        return *symbol;
     }
+    auto name = get_struct_union_enum_name(decl, type);
     assert(!name.empty());
+    auto* symbol = Universe::get().type(symbol_kind, name);
+    if (symbol) {
+        return *symbol;
+    }
+    auto loc = get_location(decl);
+    if (loc.is_null()) {
+        // A built-in declaration that has no file location.  Represent it as unexposed.
+        return create_unexposed_type_symbol(type, std::move(name));
+    }
+    if constexpr (type_kind == CXType_Record) {
+        return create_struct_union_symbol(symbol_kind, std::move(name), loc);
+    } else {
+        return create_enum_symbol(decl, std::move(name), loc);
+    }
+}
 
-    auto& universe = Universe::get();
-    auto* symbol = universe.type(symbol_kind, name);
+Type SourceScanner::get_alias_type(const CXType& type, Nullability nullability)
+{
+    assert(type.kind == CXType_Typedef);
+    auto decl = clang_getTypeDeclaration(type);
+    assert(is_valid(decl));
+    String cx_name(clang_getCursorSpelling(decl));
+    auto sv_name = cx_name.string_view();
+    assert(!sv_name.empty());
+    auto* symbol = get_typedef_symbol(decl, sv_name);
     if (!symbol) {
-        if constexpr (type_kind == CXType_Typedef) {
-            auto cx_target = clang_getTypedefDeclUnderlyingType(decl);
-            assert(is_valid(cx_target));
-            auto target = type_like_symbol(cx_target);
-            const auto& target_symbol = target.symbol();
-            if (target.is_optionable_reference()) {
-                if (target.nullability() == Nullability::Unspecified) {
-                    target.set_nullability(Nullability::Nonnull);
-                }
-            } else if (const auto* target_as_alias = dynamic_cast<const TypeAliasSymbol*>(&target_symbol);
-                target_as_alias && target.nullability() == Nullability::Nullable &&
-                target_as_alias->target().nullability() == Nullability::Nullable) {
+        auto cx_target = clang_getTypedefDeclUnderlyingType(decl);
+        assert(is_valid(cx_target));
+        auto target = type_like_symbol(cx_target);
+        const auto& target_symbol = target.symbol();
+        if (target.is_optionable_reference()) {
+            if (target.nullability() == Nullability::Unspecified) {
                 target.set_nullability(Nullability::Nonnull);
             }
-            const auto* target_as_named = dynamic_cast<const NamedTypeSymbol*>(&target_symbol);
-            if (target_as_named && target_as_named->name() == name) {
-                // This can be one of the following:
-                //
-                // typedef id<MyProtocol> MyProtocol;
-                // typedef struct MyStruct { ... } MyStruct;
-                // typedef int Int32;
-                //
-                // Do not create such typedef at all.  Use directly its target everywhere.  But
-                // set nullability if it is explicitly specified.
-                if (nullability != Nullability::Unspecified) {
-                    target.set_nullability(nullability);
-                }
-                return target;
-            }
-            symbol = new TypeAliasSymbol(std::move(name), std::move(target));
-            auto loc = get_location(decl);
-            if (!loc.is_null()) {
-                symbol->set_definition_location(loc);
-            }
-        } else if constexpr (type_kind == CXType_Unexposed) {
-            symbol = &create_unexposed_type_symbol(type, std::move(name));
-        } else {
-            auto loc = get_location(decl);
-            if (loc.is_null()) {
-                if constexpr (type_kind == CXType_ObjCInterface) {
-                    // The only CXType_ObjCInterface type without a declaration in a source file
-                    // must be the built-in class Protocol.  Currently it is not supported by
-                    // interop and has no declaration at the Cangjie side either.  However, we
-                    // create the corresponding symbol.  References to it will be commented out in
-                    // the normal mode (but not in experimental).  Also, it is not a subject for
-                    // closure-depth filtering, so its reference level is initially zero.
-                    if (name == "Protocol") {
-                        symbol = new TypeDeclarationSymbol(symbol_kind, std::move(name));
-                        symbol->set_zero_reference_level();
-                    } else {
-                        // A built-in declaration that has no file location.  Represent it as unexposed.
-                        symbol = &create_unexposed_type_symbol(type, std::move(name));
-                    }
-                } else {
-                    // A built-in declaration that has no file location.  Represent it as unexposed.
-                    symbol = &create_unexposed_type_symbol(type, std::move(name));
-                }
-            } else {
-                if constexpr (type_kind == CXType_Enum) {
-                    auto underlying_type = clang_getEnumDeclIntegerType(decl);
-                    assert(is_valid(underlying_type));
-                    symbol = new EnumDeclarationSymbol(
-                        std::move(name), type_like_symbol(underlying_type).symbol().as<NamedTypeSymbol>());
-                } else {
-                    symbol = new TypeDeclarationSymbol(symbol_kind, std::move(name));
-                }
-                if constexpr (type_kind == CXType_Record || type_kind == CXType_Enum) {
-                    if (unnamed) {
-                        assert(unnamed_decls_.find(decl_usr) == unnamed_decls_.end());
-                        unnamed_decls_.try_emplace(std::move(decl_usr), symbol);
-                    }
-                }
-                symbol->set_definition_location(loc);
-            }
+        } else if (const auto* target_as_alias = dynamic_cast<const TypeAliasSymbol*>(&target_symbol);
+            target_as_alias && target.nullability() == Nullability::Nullable &&
+            target_as_alias->target().nullability() == Nullability::Nullable) {
+            target.set_nullability(Nullability::Nonnull);
         }
-
-        universe.register_type(*symbol);
+        const auto* target_as_named = dynamic_cast<const NamedTypeSymbol*>(&target_symbol);
+        if (target_as_named && target_as_named->name() == sv_name) {
+            // This can be one of the following:
+            //
+            // typedef id<MyProtocol> MyProtocol;
+            // typedef struct MyStruct { ... } MyStruct;
+            // typedef int Int32;
+            //
+            // Do not create such typedef at all.  Use directly its target everywhere.  But
+            // set nullability if it is explicitly specified.
+            if (nullability != Nullability::Unspecified) {
+                target.set_nullability(nullability);
+            }
+            return target;
+        }
+        symbol =
+            &Universe::get().register_type<TypeAliasSymbol>(cx_name.string(), get_location(decl), std::move(target));
     }
-
     return Type(*symbol, nullability);
+}
+
+NamedTypeSymbol& SourceScanner::get_class_symbol(const CXType& type)
+{
+    assert(type.kind == CXType_ObjCInterface);
+    auto decl = clang_getTypeDeclaration(type);
+    assert(is_valid(decl));
+    assert(decl.kind == CXCursor_ObjCInterfaceDecl);
+    String cx_name(clang_getCursorSpelling(decl));
+    assert(!cx_name.empty());
+    auto& universe = Universe::get();
+    auto* symbol = universe.type(NamedTypeSymbol::Kind::Interface, cx_name.string_view());
+    if (symbol) {
+        return *symbol;
+    }
+    auto s_name = cx_name.string();
+    auto loc = get_location(decl);
+    if (!loc.is_null()) {
+        return universe.register_type<TypeDeclarationSymbol>(NamedTypeSymbol::Kind::Interface, std::move(s_name), loc);
+    }
+    // The only CXType_ObjCInterface type without a declaration in a source file
+    // must be the built-in class Protocol.  Currently it is not supported by
+    // interop and has no declaration at the Cangjie side either.  However, we
+    // create the corresponding symbol.  References to it will be commented out in
+    // the normal mode (but not in experimental).  Also, it is not a subject for
+    // closure-depth filtering, so its reference level is initially zero.
+    if (s_name == "Protocol") {
+        return universe.register_type<TypeDeclarationSymbol>(NamedTypeSymbol::Kind::Interface, std::move(s_name), loc);
+    }
+    // A built-in declaration that has no file location.  Represent it as unexposed.
+    return create_unexposed_type_symbol(type, std::move(s_name));
 }
 
 static TypeDeclarationSymbol& get_type_declaration(const CXCursor& cursor, NamedTypeSymbol::Kind kind)
@@ -568,13 +659,8 @@ static TypeDeclarationSymbol& get_type_declaration(const CXCursor& cursor, Named
     auto& universe = Universe::get();
     String name(clang_getCursorSpelling(cursor));
     auto* result = universe.type(kind, name.string_view());
-    if (result) {
-        return result->as<TypeDeclarationSymbol>();
-    }
-    auto& new_result = *new TypeDeclarationSymbol(kind, name.string());
-    universe.register_type(new_result);
-    set_definition_location(cursor, new_result);
-    return new_result;
+    return result ? result->as<TypeDeclarationSymbol>()
+                  : universe.register_type<TypeDeclarationSymbol>(kind, name.string(), get_location(cursor));
 }
 
 [[nodiscard]] static TypeDeclarationSymbol& protocol_symbol(const CXType& objc_object_type, unsigned i)
@@ -600,13 +686,7 @@ struct UndecorateResult {
 
 [[nodiscard]] static std::string_view remove_arc_ownership_qualifier(std::string_view str)
 {
-    constexpr std::string_view arc_qualifiers[] = {"__strong ", "__weak ", "__unsafe_unretained ", "__autoreleasing "};
-    for (const auto qualifier : arc_qualifiers) {
-        if (starts_with(str, qualifier)) {
-            return str.substr(qualifier.size());
-        }
-    }
-    return str;
+    return remove_qualifiers(str, "__strong "sv, "__weak "sv, "__unsafe_unretained "sv, "__autoreleasing "sv);
 }
 
 /**
@@ -626,7 +706,7 @@ struct UndecorateResult {
  */
 [[nodiscard]] static UndecorateResult undecorate_parameter_type_name(std::string_view decorated_type_name)
 {
-    auto without_prefix = remove_arc_ownership_qualifier(remove_prefix(decorated_type_name, "const "));
+    auto without_prefix = remove_arc_ownership_qualifier(get_unqualified_type_name(decorated_type_name));
     auto opening_bracket = without_prefix.find('<');
     if (opening_bracket == std::string_view::npos || without_prefix.back() != '>') {
         return {without_prefix, {}};
@@ -645,7 +725,7 @@ struct UndecorateResult {
     return {without_prefix.substr(0, opening_bracket), protocols};
 }
 
-[[nodiscard]] static PrimitiveTypeSymbol* primitive_type(const CXType& type)
+[[nodiscard]] static PrimitiveTypeSymbol* get_primitive_type_symbol(const CXType& type)
 {
     auto size = clang_Type_getSizeOf(type);
     switch (type.kind) {
@@ -681,8 +761,8 @@ struct UndecorateResult {
 
 class CategoryDeclarationSymbol final : public TypeDeclarationSymbol {
 public:
-    explicit CategoryDeclarationSymbol(std::string name, TypeDeclarationSymbol& interface) noexcept
-        : TypeDeclarationSymbol(Kind::Category, std::move(name)), interface_(&interface)
+    explicit CategoryDeclarationSymbol(std::string name, TypeDeclarationSymbol& interface)
+        : TypeDeclarationSymbol(Kind::Category, std::move(name), {}), interface_(&interface)
     {
     }
 
@@ -795,16 +875,6 @@ Type SourceScanner::type_like_symbol(const CXType& type, Nullability nullability
 {
     assert(type.kind != CXType_Invalid);
 
-    // Libclang prior version 16 does not expose the `clang_getUnqualifiedType`
-    // function.  For older clang, the type name will be cleared from
-    // const\volatile\restrict manually in the end of this function;
-#if CLANG_VERSION_MAJOR >= 16
-    if (clang_isConstQualifiedType(type) || clang_isVolatileQualifiedType(type) ||
-        clang_isRestrictQualifiedType(type)) {
-        return type_like_symbol(clang_getUnqualifiedType(type), nullability);
-    }
-#endif
-
     auto modified_cxtype = get_possibly_modified_type(type);
     if (modified_cxtype) {
         return type_like_symbol(modified_cxtype->modified_cxtype, modified_cxtype->nullability);
@@ -877,7 +947,7 @@ Type SourceScanner::type_like_symbol(const CXType& type, Nullability nullability
             return type_like_symbol(clang_Type_getNamedType(type), nullability);
 
         case CXType_Unexposed:
-            return get_named_type<CXType_Unexposed>(type, nullability);
+            return Type(get_unexposed_type_symbol(type), nullability);
 
         case CXType_ObjCTypeParam:
             return get_type_parameter(type, nullability);
@@ -912,26 +982,26 @@ Type SourceScanner::type_like_symbol(const CXType& type, Nullability nullability
 
         case CXType_ObjCInterface:
             assert(clang_getCanonicalType(type) == type);
-            return get_named_type<CXType_ObjCInterface>(type, nullability);
+            return Type(get_class_symbol(type), nullability);
 
         case CXType_Typedef:
             // It makes sense to call clang_getCanonicalType(type) if needed
-            return get_named_type<CXType_Typedef>(type, nullability);
+            return get_alias_type(type, nullability);
 
         case CXType_Record:
-            return get_named_type<CXType_Record>(type, nullability);
+            return Type(get_struct_union_enum_symbol<CXType_Record>(type), nullability);
 
         case CXType_Enum:
-            return get_named_type<CXType_Enum>(type, nullability);
+            return Type(get_struct_union_enum_symbol<CXType_Enum>(type), nullability);
 
         default: {
             // CXType_Attributed should have been processed in the beginning of
             // the function (inside the 'get_possibly_modified_type' call).
             assert(type.kind != CXType_Attributed);
 
-            auto* primitive_type_symbol = primitive_type(type);
+            auto* primitive_type_symbol = get_primitive_type_symbol(type);
             return primitive_type_symbol ? Type(*primitive_type_symbol)
-                                         : get_named_type<CXType_Unexposed>(type, nullability);
+                                         : Type(get_unexposed_type_symbol(type), nullability);
         }
     }
 }
@@ -987,9 +1057,8 @@ void SourceScanner::add_top_level_function(const CXCursor& cursor)
     auto return_type = type_like_symbol(clang_getCursorResultType(cursor));
     auto params = get_function_parameters(cursor);
     Modifiers modifiers = has_overloadable_attribute(cursor) ? ModifierOverloadable : 0;
-    auto& symbol = Universe::get().register_top_level_function(
-        name.string(), std::move(return_type), std::move(params), modifiers);
-    set_definition_location(cursor, symbol);
+    Universe::get().register_top_level_function(
+        name.string(), get_location(cursor), std::move(return_type), std::move(params), modifiers);
 }
 
 Type SourceScanner::get_method_result_type(const CXCursor& method_cursor)
@@ -1078,6 +1147,55 @@ bool SourceScanner::is_fully_processed(const CXCursor& cursor)
     return false;
 }
 
+[[nodiscard]] static bool is_typedef_on_id_class_sel(const CXCursor& cursor, const CXType& type) noexcept
+{
+    // In Objective-C, 'id'/'Class'/'SEL' are built-in types that do not require any
+    // declarations.  But typedefs with these names are allowed.  Actually, they are
+    // just ignored.
+    //
+    // In later clang versions, 'clang_getCursorType' returns 'CXType_Typedef' for
+    // such cursors.  Then the underlying type is either 'CXType_ObjCId',
+    // 'CXType_ObjCClass', or 'CXType_ObjCSel' (the actual underlying type specified
+    // in the typedef is ignored).
+    //
+    // Though in older clang versions, 'clang_getCursorType' returns directly either
+    // 'CXType_ObjCId', 'CXType_ObjCClass', or 'CXType_ObjCSel'.
+    assert(cursor.kind == CXCursor_TypedefDecl);
+    if constexpr (CLANG_VERSION_MAJOR >= 22) {
+        assert(type.kind == CXType_Typedef);
+        auto cx_target = clang_getTypedefDeclUnderlyingType(cursor);
+        assert(is_valid(cx_target));
+        String name(clang_getCursorSpelling(cursor));
+        auto name_view = name.string_view();
+        switch (cx_target.kind) {
+            case CXType_ObjCId:
+                return name_view == str_id;
+            case CXType_ObjCClass:
+                return name_view == str_class;
+            case CXType_ObjCSel:
+                return name_view == str_sel;
+            default:
+                return false;
+        }
+    } else {
+        switch (type.kind) {
+            case CXType_ObjCId:
+                assert(String(clang_getCursorSpelling(cursor)).string_view() == str_id);
+                return true;
+            case CXType_ObjCClass:
+                assert(String(clang_getCursorSpelling(cursor)).string_view() == str_class);
+                return true;
+            case CXType_ObjCSel:
+                assert(String(clang_getCursorSpelling(cursor)).string_view() == str_sel);
+                return true;
+            default: {
+                assert(type.kind == CXType_Typedef);
+                return false;
+            }
+        }
+    }
+}
+
 void SourceScanner::visit_impl(const CXCursor& cursor, const CXCursor& parent)
 {
     assert(is_valid(cursor));
@@ -1136,30 +1254,9 @@ void SourceScanner::visit_impl(const CXCursor& cursor, const CXCursor& parent)
         case CXCursor_TypedefDecl: {
             assert(is_on_top_level());
             assert(is_defining(cursor));
-
-            // In Objective-C, 'id'/'Class'/'SEL' are built-in types that do not require any
-            // declarations.  But typedefs with these names are allowed.  Actually, they are
-            // just ignored.  On some platforms (MacOS, Linux), 'clang_getCursorType'
-            // returns CXType_ObjCId/CXType_ObjCClass/CXType_ObjCSel for such cursors.  On
-            // others (Windows), it returns CXType_Typedef which underlying type is
-            // CXType_ObjCId/CXType_ObjCClass/CXType_ObjCSel (the actual underlying type
-            // specified in the typedef is ignored).
             auto type = clang_getCursorType(cursor);
-            switch (type.kind) {
-                case CXType_ObjCId:
-                    assert(String(clang_getCursorSpelling(cursor)).string_view() == "id");
-                    break;
-                case CXType_ObjCClass:
-                    assert(String(clang_getCursorSpelling(cursor)).string_view() == "Class");
-                    break;
-                case CXType_ObjCSel:
-                    assert(String(clang_getCursorSpelling(cursor)).string_view() == "SEL");
-                    break;
-                default: {
-                    assert(type.kind == CXType_Typedef);
-                    [[maybe_unused]] auto type_symbol = get_named_type<CXType_Typedef>(type, Nullability::Unspecified);
-                    break;
-                }
+            if (!is_typedef_on_id_class_sel(cursor, type)) {
+                [[maybe_unused]] auto type_symbol = get_alias_type(type, Nullability::Unspecified);
             }
             break;
         }
@@ -1219,13 +1316,9 @@ void SourceScanner::visit_impl(const CXCursor& cursor, const CXCursor& parent)
         }
         case CXCursor_StructDecl:
         case CXCursor_UnionDecl: {
-            auto type = clang_getCursorType(cursor);
-            assert(type.kind == CXType_Record);
-            auto t = type_like_symbol(type);
-            if (t.has_symbol_assigned()) {
-                visit(cursor, t.symbol().as<TypeDeclarationSymbol>());
-            } else {
-                // If the return type is empty, it is an anonymous struct or union, like this:
+            if (clang_Cursor_isAnonymousRecordDecl(cursor)) {
+                // This is an anonymous struct or union, that is, the type of an unnamed member
+                // like this:
                 //
                 // struct T {
                 //     struct {
@@ -1233,9 +1326,14 @@ void SourceScanner::visit_impl(const CXCursor& cursor, const CXCursor& parent)
                 //     };
                 // };
                 //
-                // Its members are considered to be members of the enclosing struct or union.
-                // The structure itself is ignored and does not go to Cangjie.
+                // The members of the anonymous type are considered to be members of the
+                // enclosing struct or union.  The type itself is ignored and does not go to
+                // Cangjie.
                 visit(cursor);
+            } else {
+                auto type = clang_getCursorType(cursor);
+                assert(type.kind == CXType_Record);
+                visit(cursor, type_like_symbol(type).symbol().as<TypeDeclarationSymbol>());
             }
             break;
         }

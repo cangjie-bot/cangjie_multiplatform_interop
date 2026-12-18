@@ -93,8 +93,8 @@ public:
         return Collection(members_);
     }
 
-    [[nodiscard]] NonTypeSymbol& add_function(
-        std::string name, Type return_type, std::vector<ParameterSymbol> parameters, Modifiers modifiers);
+    [[nodiscard]] NonTypeSymbol& add_function(std::string name, const Location& location, Type return_type,
+        std::vector<ParameterSymbol> parameters, Modifiers modifiers);
 
     const NonTypeSymbol* find_function(std::string_view name) const noexcept;
 
@@ -131,6 +131,8 @@ class Universe final : NonCopyable {
     {
         return types_[static_cast<std::uint8_t>(index)];
     }
+
+    void register_type(NamedTypeSymbol& symbol);
 
     // CHAR_BIT for the current target
     const size_t char_width_;
@@ -169,10 +171,15 @@ public:
 
     [[nodiscard]] static Universe& get();
 
-    [[nodiscard]] NonTypeSymbol& register_top_level_function(
-        std::string name, Type return_type, std::vector<ParameterSymbol> parameters, Modifiers modifiers);
+    NonTypeSymbol& register_top_level_function(std::string name, const Location& location, Type return_type,
+        std::vector<ParameterSymbol> parameters, Modifiers modifiers);
 
-    void register_type(NamedTypeSymbol& symbol);
+    template <class S, class... Args> S& register_type(Args&&... args)
+    {
+        S* symbol = new S(std::forward<Args>(args)...);
+        register_type(*symbol);
+        return *symbol;
+    }
 
     [[nodiscard]] PrimitiveTypeSymbol& unit() noexcept
     {

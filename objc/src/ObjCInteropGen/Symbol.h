@@ -151,11 +151,6 @@ public:
 
     virtual bool set_reference_level(unsigned new_reference_level) noexcept;
 
-    void set_zero_reference_level() noexcept
-    {
-        reference_level_ = 0;
-    }
-
     /**
      * Searches for a named type explicitly referenced by this symbol for which the
      * 'pred' call returns true.  Returns true if such a symbol is found.  'pred'
@@ -180,8 +175,6 @@ public:
             return false;
         }));
     }
-
-    void set_definition_location(const Location& location);
 
     [[nodiscard]] const std::unordered_set<FileLevelSymbol*>& references_symbols() const noexcept
     {
@@ -268,9 +261,7 @@ public:
     }
 
 protected:
-    explicit FileLevelSymbol(std::string name) noexcept : Symbol(std::move(name))
-    {
-    }
+    FileLevelSymbol(std::string name, const Location& location);
 
     ClosureDepthType reference_level_ = UNLIMITED_CLOSURE_DEPTH;
 
@@ -328,7 +319,7 @@ public:
     [[nodiscard]] virtual bool is_objc_compatible() const noexcept = 0;
 
 protected:
-    explicit TypeLikeSymbol(std::string name) noexcept : FileLevelSymbol(std::move(name))
+    explicit TypeLikeSymbol(std::string name, const Location& location) : FileLevelSymbol(std::move(name), location)
     {
     }
 
@@ -528,7 +519,8 @@ public:
     [[nodiscard]] virtual std::optional<Type> map();
 
 protected:
-    explicit NamedTypeSymbol(const Kind kind, std::string name) noexcept : TypeLikeSymbol(std::move(name)), kind_(kind)
+    explicit NamedTypeSymbol(Kind kind, std::string name, const Location& location)
+        : TypeLikeSymbol(std::move(name), location), kind_(kind)
     {
     }
 
@@ -551,20 +543,23 @@ private:
  */
 class BuiltInTypeSymbol final : public NamedTypeSymbol {
 public:
-    explicit BuiltInTypeSymbol(std::string name) noexcept : NamedTypeSymbol(Kind::BuiltIn, std::move(name))
-    {
-    }
-
     [[nodiscard]] std::optional<Type> map() override
     {
         return std::nullopt;
+    }
+
+private:
+    friend class Universe;
+
+    explicit BuiltInTypeSymbol(std::string name) noexcept : NamedTypeSymbol(Kind::BuiltIn, std::move(name), {})
+    {
     }
 };
 
 class EnumConstantSymbol final : public FileLevelSymbol {
 public:
-    explicit EnumConstantSymbol(std::string name, const std::array<uint64_t, 2>& value) noexcept
-        : FileLevelSymbol(std::move(name)), value_{value[0], value[1]}
+    explicit EnumConstantSymbol(std::string name, const std::array<uint64_t, 2>& value)
+        : FileLevelSymbol(std::move(name), {}), value_{value[0], value[1]}
     {
     }
 
@@ -601,11 +596,6 @@ private:
 
 class EnumDeclarationSymbol final : public NamedTypeSymbol {
 public:
-    explicit EnumDeclarationSymbol(std::string name, NamedTypeSymbol& underlying_type) noexcept
-        : NamedTypeSymbol(NamedTypeSymbol::Kind::Enum, std::move(name)), underlying_type_(&underlying_type)
-    {
-    }
-
     [[nodiscard]] NamedTypeSymbol& underlying_type() const noexcept;
 
     void set_underlying_type(NamedTypeSymbol& underlying_type) noexcept;
@@ -621,6 +611,13 @@ public:
     }
 
 private:
+    friend class Universe;
+
+    explicit EnumDeclarationSymbol(std::string name, const Location& location, NamedTypeSymbol& underlying_type)
+        : NamedTypeSymbol(Kind::Enum, std::move(name), location), underlying_type_(&underlying_type)
+    {
+    }
+
     [[nodiscard]] bool is_ctype() const noexcept override
     {
         return true;
@@ -650,12 +647,6 @@ enum class PrimitiveTypeCategory : std::uint8_t {
 
 class PrimitiveTypeSymbol final : public NamedTypeSymbol {
 public:
-    [[nodiscard]] PrimitiveTypeSymbol(std::string name, PrimitiveTypeCategory category, size_t bit_width) noexcept
-        : NamedTypeSymbol(NamedTypeSymbol::Kind::Primitive, std::move(name)), category_(category), bit_width_(bit_width)
-    {
-        reference_level_ = 0;
-    }
-
     [[nodiscard]] PrimitiveTypeCategory category() const noexcept
     {
         return category_;
@@ -667,6 +658,13 @@ public:
     }
 
 private:
+    friend class Universe;
+
+    [[nodiscard]] PrimitiveTypeSymbol(std::string name, PrimitiveTypeCategory category, size_t bit_width)
+        : NamedTypeSymbol(Kind::Primitive, std::move(name), {}), category_(category), bit_width_(bit_width)
+    {
+    }
+
     void print(StructuredString& stream, PrintFormat) const override
     {
         stream << name();
@@ -710,14 +708,16 @@ public:
         undefined       // other than _Complex or signed integer
     };
 
-    UnexposedTypeSymbol(std::string name, size_t size, Kind kind);
-
     [[nodiscard]] const Type& underlying_type() const noexcept
     {
         return underlying_type_;
     }
 
 private:
+    friend class Universe;
+
+    UnexposedTypeSymbol(std::string name, size_t size, Kind kind);
+
     void print(StructuredString& stream, PrintFormat format) const override;
 
     [[nodiscard]] bool is_ctype() const noexcept override
@@ -762,7 +762,7 @@ constexpr Modifiers ModifierOverloadable = 1 << 10;
  */
 class TypeParameterSymbol final : public TypeLikeSymbol {
 public:
-    explicit TypeParameterSymbol(std::string type_parameter) noexcept : TypeLikeSymbol(std::move(type_parameter))
+    explicit TypeParameterSymbol(std::string type_parameter) : TypeLikeSymbol(std::move(type_parameter), {})
     {
     }
 
@@ -813,8 +813,6 @@ private:
 
 class TypeDeclarationSymbol : public NamedTypeSymbol {
 public:
-    [[nodiscard]] TypeDeclarationSymbol(Kind kind, std::string name) noexcept;
-
     [[nodiscard]] bool is_ctype() const noexcept override
     {
         return is_ctype_;
@@ -914,7 +912,12 @@ public:
 
     void mark_transformed() noexcept;
 
+protected:
+    [[nodiscard]] TypeDeclarationSymbol(Kind kind, std::string name, const Location& location);
+
 private:
+    friend class Universe;
+
     class BaseProtocolRef final : public std::reference_wrapper<TypeDeclarationSymbol> {
     public:
         explicit BaseProtocolRef(TypeDeclarationSymbol& protocol)
@@ -954,8 +957,6 @@ private:
 
 class TypeAliasSymbol final : public NamedTypeSymbol {
 public:
-    TypeAliasSymbol(std::string name, Type target) noexcept;
-
     void print(StructuredString& stream, PrintFormat format) const override;
 
     /**
@@ -1008,6 +1009,10 @@ public:
     [[nodiscard]] bool is_supported() const noexcept;
 
 private:
+    friend class Universe;
+
+    TypeAliasSymbol(std::string name, const Location& location, Type target);
+
     [[nodiscard]] bool is_ctype() const noexcept override
     {
         return target_.has_symbol_assigned() && target_.is_ctype();
@@ -1041,12 +1046,13 @@ public:
         InterfaceConstructor,
     };
 
-    [[nodiscard]] NonTypeSymbol(std::string name, Kind kind, Type return_type, std::vector<ParameterSymbol> parameters,
-        Modifiers modifiers = 0) noexcept;
+    [[nodiscard]] NonTypeSymbol(std::string name, const Location& location, Kind kind, Type return_type,
+        std::vector<ParameterSymbol> parameters, Modifiers modifiers = 0);
 
-    [[nodiscard]] NonTypeSymbol(std::string name, Kind kind, Type return_type, Modifiers modifiers = 0) noexcept;
+    [[nodiscard]] NonTypeSymbol(
+        std::string name, const Location& location, Kind kind, Type return_type, Modifiers modifiers = 0);
 
-    [[nodiscard]] NonTypeSymbol(std::string name, std::string getter, std::string setter, Modifiers modifiers) noexcept;
+    [[nodiscard]] NonTypeSymbol(std::string name, std::string getter, std::string setter, Modifiers modifiers);
 
     void rename(std::string new_name) noexcept;
 
